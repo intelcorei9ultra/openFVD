@@ -12,6 +12,28 @@ Welcome to FVD++, a next generation FVD tool inspired by newton2 (by Keith (Entr
 It is mainly aimed for coaster enthusiasts creating sophisticated force and geometry based coasters.
 That said the tool is still development and I take no warranty of its usefulness in its current state (see License information below).
 
+##############
+# Installing #
+##############
+
+FVD++ draws its 3D view with Vulkan, so it needs a graphics driver with Vulkan support.
+
+Windows: run FVD-Setup-<version>.exe. It can install for you only (no admin rights needed) or
+for all users, adds a Start menu entry and opens .fvd files with FVD++.
+To build the setup yourself: powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
+(needs Qt 6.7+ for MinGW and Inno Setup 6).
+
+Linux: sh packaging/linux/install.sh
+Installs the build dependencies (apt, dnf, pacman or zypper), builds FVD++ and installs it to
+~/.local (or /usr/local when run as root; see --help). If your distribution's Qt is older than
+6.7 it offers to download Qt from qt.io. Uninstall with --uninstall.
+
+FreeBSD: sh packaging/freebsd/install.sh
+Same as Linux, using pkg.
+
+Settings, the log and autosaves are kept per user: %LOCALAPPDATA%\FVD on Windows,
+~/.config/FVD and ~/.local/share/FVD on Linux and FreeBSD.
+
 #############
 # Changelog #
 #############

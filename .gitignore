@@ -34,3 +34,7 @@
 # QT Crap
 *.pro.user
 *.user
+
+# Installer build output (packaging/windows/build-installer.ps1)
+build-installer/
+dist/

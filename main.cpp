@@ -20,6 +20,8 @@
 #include <QtDebug>
 #include <QFile>
 #include <QTextStream>
+#include <QDir>
+#include <QStandardPaths>
 #include "mainwindow.h"
 #include "lenassert.h"
 
@@ -29,9 +31,18 @@ QApplication* application;
 #include "osx/NSApplicationMain.h"
 #endif
 
+// fvd.log lives in the per-user data folder; the program folder is read-only
+// once installed.
+static QByteArray logPath;
+
 void myMessageHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
 {
-    FILE* log = fopen("fvd.log", "a");
+    FILE* log = fopen(logPath.constData(), "a");
+    if(!log) {
+        fprintf(stderr, "%s\n", msg.toLocal8Bit().constData());
+        if(type == QtFatalMsg) abort();
+        return;
+    }
 
     QByteArray localMsg = msg.toLocal8Bit();
     switch (type) {
@@ -67,12 +78,20 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &, const QString 
 int main(int argc, char *argv[])
 {
     application = new QApplication(argc, argv);
+    // Fixes the per-user folders (settings, log, autosave) whatever the
+    // executable is called by a package.
+    QCoreApplication::setApplicationName("FVD");
 #ifndef Q_OS_MAC
-    qInstallMessageHandler(myMessageHandler);
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir().mkpath(dataDir);
+    logPath = QFile::encodeName(dataDir + "/fvd.log");
 
-    FILE* log = fopen("fvd.log", "w");
-    fprintf(log, "FVD++ v0.77 Logfile\n");
-    fclose(log);
+    FILE* log = fopen(logPath.constData(), "w");
+    if(log) {
+        fprintf(log, "FVD++ v0.77 Logfile\n");
+        fclose(log);
+    }
+    qInstallMessageHandler(myMessageHandler);
 #endif
 
     MainWindow w;

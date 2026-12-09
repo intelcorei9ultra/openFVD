@@ -24,9 +24,14 @@
 # QT 6.7 or newer, with the Qt Shader Tools module
 #    The 3D view renders with Vulkan through QRhiWidget. It needs a Vulkan
 #    driver at runtime; macOS (no native Vulkan) has no 3D view for now.
-# glm (tested with 0.9.5.1-1)
-# lib3ds
-# cgltf 1.15 (bundled in 3rdparty/cgltf, MIT) for custom track style meshes
+#
+# Bundled in 3rdparty/, nothing to install:
+# glm 0.9.5.4 (MIT)              - the math code relies on this version's behaviour
+# lib3ds 2.0 / 20080909 (LGPL)   - 3DS export; distributions only ship the older 1.3 API
+# cgltf 1.15 (MIT)               - custom track style meshes
+#
+# Installers: packaging/linux/install.sh, packaging/freebsd/install.sh,
+# packaging/windows/build-installer.ps1 (Inno Setup wizard).
 
 !versionAtLeast(QT_VERSION, 6.7.0) {
     error("FVD++ needs Qt 6.7 or newer (QRhiWidget)")
@@ -43,7 +48,13 @@ QT       += gui-private shadertools-private
 
 TARGET = FVD
 
-INCLUDEPATH += "./3rdparty/cgltf/"
+INCLUDEPATH += "./ui/" "./renderer/" "./core/"
+INCLUDEPATH += "./3rdparty/cgltf/" "./3rdparty/glm/" "./3rdparty/lib3ds/"
+
+# lib3ds is compiled in as plain C
+DEFINES += LIB3DS_STATIC
+SOURCES += $$files(3rdparty/lib3ds/*.c)
+HEADERS += 3rdparty/lib3ds/lib3ds.h 3rdparty/lib3ds/lib3ds_impl.h
 TEMPLATE = app
 
 SOURCES += main.cpp\
@@ -146,42 +157,22 @@ FORMS    += ui/transitionwidget.ui \
     ui/exportui.ui \
     ui/conversionpanel.ui
 
-!unix:!macx {
-    INCLUDEPATH += "./ui/"
-    INCLUDEPATH += "./renderer/"
-    INCLUDEPATH += "./core/"
-
-	INCLUDEPATH += "C:\Development\Libraries\glm" #path-to-glm"
-	INCLUDEPATH += "C:\Development\Libraries\lib3ds-20080909\src" #path-to-lib3ds
-
+win32 {
     RC_FILE = winicon.rc
-
-	LIBS += "C:\Development\Libraries\lib3ds-20080909\build-lib3ds-64Bit-Release\release\lib3ds.dll" #path-to-lib3ds\lib3ds.dll
 }
 
 unix:!macx {
-    INCLUDEPATH += "./ui/"
-    INCLUDEPATH += "./renderer/"
-    INCLUDEPATH += "./core/"
-
-    LIBS += -lX11
-    LIBS += -L /usr/local/lib/
-    LIBS += -l3ds
+    # make install (used by packaging/linux and packaging/freebsd)
+    isEmpty(PREFIX): PREFIX = /usr/local
+    target.path = $$PREFIX/lib/fvd
+    INSTALLS += target
 }
 
 macx {
     ICON = fvd.icns
     QMAKE_INFO_PLIST = ./osx/resources/Info.plist
 
-    INCLUDEPATH += "./ui/"
-    INCLUDEPATH += "./renderer/"
-    INCLUDEPATH += "./core/"
-    INCLUDEPATH += "./glm/"
-    INCLUDEPATH += "/usr/local/include/"
-
     LIBS += -framework Foundation -framework Cocoa
-    LIBS += -L /usr/local/lib/
-    LIBS += -l3ds
 
     QMAKE_CXXFLAGS_RELEASE += -O2
 

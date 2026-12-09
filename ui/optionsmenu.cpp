@@ -29,6 +29,10 @@
 #include <QComboBox>
 #include <QGridLayout>
 #include <QLabel>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
@@ -47,7 +51,17 @@ optionsMenu::optionsMenu(QWidget *parent) :
     this->setMaximumSize(700, 700);
 #endif
 
-    optionsFile = common::getResource("options.cfg", true);
+    // Per-user settings: the program folder is read-only once installed.
+    // Older versions kept options.cfg next to the executable; take that over once.
+    {
+        const QString configDir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QDir().mkpath(configDir);
+        optionsFile = configDir + "/options.cfg";
+        const QString legacyFile = common::getResource("options.cfg", true);
+        if(!QFileInfo::exists(optionsFile) && QFileInfo::exists(legacyFile)) {
+            QFile::copy(legacyFile, optionsFile);
+        }
+    }
 
     if(!QFileInfo(QString(optionsFile)).exists() || !loadFromOptionsFile()) {
         measures = 0;

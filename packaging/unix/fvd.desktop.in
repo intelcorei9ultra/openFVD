@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FVD++
+GenericName=Roller Coaster Designer
+Comment=Design roller coaster tracks by forces for NoLimits
+Exec=@BINDIR@/fvd %f
+Icon=fvd
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;
+MimeType=application/x-fvd-project;
+Keywords=coaster;roller coaster;NoLimits;track;
+StartupWMClass=FVD
