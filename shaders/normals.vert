@@ -1,21 +1,33 @@
-#version 130
+#version 440
 
-in vec3 aPosition;
-out vec4 bPosition;
-out vec4 screenPos;
-uniform mat4 projectionMatrix;
-uniform mat4 modelMatrix;
-uniform mat4 anchorBase;
-uniform vec3 eyePos;
+// Shared by every shader; must match SceneUniforms in renderer/glviewwidget.h.
+layout(std140, binding = 0) uniform SceneBlock {
+    mat4 projectionMatrix;
+    mat4 modelMatrix;
+    mat4 anchorBase;
+    vec4 eyePos;
+    vec4 lightDir;
+    vec4 defaultColor;
+    vec4 sectionColor;
+    vec4 transitionColor;
+    vec4 cornerTL;
+    vec4 cornerTR;
+    vec4 cornerBL;
+    vec4 cornerBR;
+    vec4 params;    // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    ivec4 flags;    // x: color mode, y: floor border, z: floor grid
+} u;
 
-in vec3 aNormal;
-out vec3 bNormal;
+layout(location = 0) in vec3 aPosition;
+layout(location = 7) in vec3 aNormal;
+
+layout(location = 0) out vec4 bPosition;
+layout(location = 1) out vec3 bNormal;
 
 void main(void)
 {
-    bPosition = anchorBase * vec4(aPosition, 1);
-    gl_Position = projectionMatrix * modelMatrix * bPosition;
-    bPosition -= vec4(eyePos, 0);
-    screenPos = gl_Position;
-    bNormal = vec3(anchorBase * vec4(aNormal, 0));
+    bPosition = u.anchorBase * vec4(aPosition, 1.);
+    gl_Position = u.projectionMatrix * u.modelMatrix * bPosition;
+    bPosition -= vec4(u.eyePos.xyz, 0.);
+    bNormal = vec3(u.anchorBase * vec4(aNormal, 0.));
 }

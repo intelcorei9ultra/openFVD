@@ -101,9 +101,24 @@ public:
     QList<int> posList;
     QList<int> secList;
 
-    GLuint TrackBuffer[7], TrackObject[5], TrackIndices[5];
-    GLuint HeartBuffer[5], HeartObject[5], HeartIndices[5];
-    GLuint ShadowBuffer[1], ShadowObject[1];
+    // GPU copies of the vectors above. glViewWidget creates and uploads them
+    // on the next frame after gpuDirty is set.
+    enum GpuBuffer {
+        RailVertices,
+        RailIndices,
+        CrosstieVertices,
+        SupportVertices,
+        HeartlineVertices,
+        RailShadowVertices,
+        RailShadowIndices,
+        SupportShadowVertices,
+        CrosstieShadowVertices,
+        GpuBufferCount
+    };
+    QRhiBuffer* gpu[GpuBufferCount];
+    bool gpuDirty;
+    void releaseGpuBuffers();
+    static void releaseAllGpuBuffers();
 
     track* trackData;
 

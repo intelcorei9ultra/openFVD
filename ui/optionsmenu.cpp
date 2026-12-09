@@ -82,10 +82,10 @@ optionsMenu::optionsMenu(QWidget *parent) :
 
     ui->setupUi(this);
 
-    #ifdef Q_OS_MAC
+    // The OpenGL version choice no longer applies: the 3D view always uses Vulkan.
+    // glPolicy is still read and written so existing options files keep working.
     ui->distanceLabel_2->setVisible(false);
     ui->glBox->setVisible(false);
-    #endif
 
     ui->gridBox->setChecked(drawGrid);
 
@@ -925,7 +925,7 @@ void optionsMenu::on_glBox_currentIndexChanged(int index)
 
 void optionsMenu::setGLVersionString(QString version)
 {
-    this->ui->glInfoLabel->setText(QString("detected OpenGL driver:     ").append(version));
+    this->ui->glInfoLabel->setText(QString("graphics device:     ").append(version));
 }
 
 void optionsMenu::on_backgroundButton_released()

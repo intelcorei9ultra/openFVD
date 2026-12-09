@@ -72,24 +72,6 @@ MainWindow::MainWindow(QWidget *parent) :
     this->setWindowTitle(QString("FVD++ - unsaved Work"));
 
 
-    // set up GL frame
-#ifndef Q_OS_MAC
-    if(mOptions->glPolicy == 1) {
-        glView->legacyMode = true;
-    } else
-#endif
-    if(mOptions->glPolicy == 2) {
-        glView->legacyMode = false;
-    }
-    else if(glView->format().majorVersion() < 3 || (glView->format().majorVersion() == 3 && glView->format().minorVersion() < 1)) {
-        glView->legacyMode = true;
-    } else {
-        glView->legacyMode = false;
-    }
-    if(glView->legacyMode) {
-        delete ui->menuView;
-    }
-
     phantomChanges = false;
 
     // init conversion panel
@@ -128,7 +110,7 @@ MainWindow::MainWindow(QWidget *parent) :
 
 
     QTimer *timer = new QTimer(this);
-    connect(timer, SIGNAL(timeout()), glView, SLOT(updateGL()));
+    connect(timer, SIGNAL(timeout()), glView, SLOT(update()));
     connect(timer, SIGNAL(timeout()), this, SLOT(showCurInfoPanel()));
 	timer->start(10);
 
@@ -137,6 +119,11 @@ MainWindow::MainWindow(QWidget *parent) :
     autosave->start(1000*60);
 
     connect(this, SIGNAL(emitMessage(QString,int)), ui->statusBar, SLOT(showMessage(QString,int)));
+
+    // The OpenGL view used to do this from initializeGL(). The Vulkan view
+    // initializes lazily on its first frame (and not at all without Vulkan),
+    // so set up the project here.
+    initProject();
 }
 
 MainWindow::~MainWindow()
@@ -221,7 +208,7 @@ void MainWindow::on_actionLoad_triggered()
     QString fileName;
 #endif
     glView->paintMode = false;
-    fileName = QFileDialog::getOpenFileName(this, "open FVD Data", "", "FVD Data(*.fvd);;Backed Up FVD Data(*.bak)", 0, 0);
+    fileName = QFileDialog::getOpenFileName(this, "open FVD Data", "", "FVD Data(*.fvd);;Backed Up FVD Data(*.bak)");
 
     if(fileName.isEmpty()) {
         glView->paintMode = true;
@@ -462,10 +449,16 @@ void MainWindow::useShader(int shader)
 
 void MainWindow::showCurInfoPanel()
 {
-    if(!glView->povMode) {
+    if(!glView->povMode || curTrack() == NULL) {
         return;
     }
-    updateInfoPanel(glView->povNode);
+    // glView->update() only schedules a frame, so glView->povNode may not be
+    // set yet (or may be stale after an edit); look the node up directly.
+    mnode* node = curTrack()->getPoint(glView->povPos);
+    if(node == NULL) {
+        return;
+    }
+    updateInfoPanel(node);
 }
 
 void MainWindow::updateInfoPanel()
@@ -579,7 +572,7 @@ void MainWindow::displayStatusMessage(QString message)
 
 void MainWindow::on_actionOptions_triggered()
 {
-    mOptions->setGLVersionString(glView->getGLVersionString());
+    mOptions->setGLVersionString(glView->getRendererString());
     mOptions->show();
 }
 

@@ -71,7 +71,7 @@ bool objectExporter::update()
 // TODO: Build own exporter class
 void objectExporter::on_buttonBox_accepted()
 {
-    QString fileName = QFileDialog::getSaveFileName(gloParent, "Save 3ds Object", ".", "3D Object (*.3ds)", 0, 0);
+    QString fileName = QFileDialog::getSaveFileName(gloParent, "Save 3ds Object", ".", "3D Object (*.3ds)");
 
     QList<trackHandler*> trackList = gloParent->getTrackList();
     trackHandler* curTrack = trackList[ui->trackBox->currentIndex()];

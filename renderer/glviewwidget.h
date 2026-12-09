@@ -19,54 +19,52 @@
 #    along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 #*/
+
+// The 3D view. Rendering goes through Qt's RHI with the Vulkan backend
+// (QRhiWidget, Qt 6.7+). The class keeps its old name so the rest of the
+// application does not need to change.
+
 #include <QtCore>
-
-#ifdef Q_OS_OSX
-    #include <gl3.h>
-    #include <gl3ext.h>
-    #include <OpenGL.h>
-    #include <glu.h>
-#endif
-
-#ifndef Q_OS_OSX // on Win / Unix
-    #include "GL/glew.h"
-    #include "GL/glu.h"
-#endif
+#include <QRhiWidget>
+#include <rhi/qrhi.h>
+#include <QElapsedTimer>
+#include <QImage>
 
 #include <glm/glm.hpp>
-#include <QtGlobal>
-#include <QGLWidget>
 #include "track.h"
-#include <QElapsedTimer>
-#include <QGLShaderProgram>
-#include <QGLBuffer>
 
-
-#ifdef USE_OVR
-    #include "OVR.h"
-    #include "OVRVersion.h"
-#endif
-
-class myShader;
-class myTexture;
-class myFramebuffer;
-
-typedef struct mesh_s
-{
-    GLuint object;
-    GLuint buffer;
-} mesh_t;
-
+class trackMesh;
 class MainWindow;
 
-class glViewWidget : public QGLWidget
+// One std140 uniform block shared by every shader (binding 0, see shaders/*).
+// Each draw gets its own slot in a per-frame dynamic uniform buffer.
+struct SceneUniforms
+{
+    glm::mat4 projectionMatrix;
+    glm::mat4 modelMatrix;
+    glm::mat4 anchorBase;
+    glm::vec4 eyePos;
+    glm::vec4 lightDir;
+    glm::vec4 defaultColor;
+    glm::vec4 sectionColor;
+    glm::vec4 transitionColor;
+    glm::vec4 cornerTL;
+    glm::vec4 cornerTR;
+    glm::vec4 cornerBL;
+    glm::vec4 cornerBR;
+    glm::vec4 params;   // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    glm::ivec4 flags;   // x: color mode, y: floor border, z: floor grid
+};
+static_assert(sizeof(SceneUniforms) == 3*64 + 11*16,"SceneUniforms must match the std140 block in the shaders");
+
+class glViewWidget : public QRhiWidget
 {
     Q_OBJECT
 public:
-    explicit glViewWidget(QWidget *parent = 0);
-    ~glViewWidget();
-    void paintGL();
-    QString getGLVersionString();
+    explicit glViewWidget(QWidget *parent = nullptr);
+    ~glViewWidget() override;
+
+    QString getRendererString();
     bool loadGroundTexture(QString fileName);
 
     void setBackgroundColor(QColor _background);
@@ -75,8 +73,6 @@ public:
     bool povMode;
     mnode* povNode;
     bool paintMode;
-    bool legacyMode;
-    bool riftMode;
     bool moveMode;
     int povPos;
     glm::vec4 cameraMov;
@@ -85,37 +81,72 @@ public:
     glm::vec3 cameraPos;
 
 protected:
-    void initializeGL();
-    void resizeGL(int w, int h);
-    void mousePressEvent(QMouseEvent *event);
-    void mouseMoveEvent(QMouseEvent *event);
-    void keyPressEvent(QKeyEvent *event);
-    void keyReleaseEvent(QKeyEvent *event);
-    void wheelEvent(QWheelEvent *event);
+    void initialize(QRhiCommandBuffer *cb) override;
+    void render(QRhiCommandBuffer *cb) override;
+    void releaseResources() override;
 
-
-signals:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
 private:
+    enum Program { ProgTrack, ProgFloor, ProgSky, ProgNormals, ProgOcclusion, ProgSimpleSM, ProgShadowVolume, ProgCount };
+    enum Target { TargetMain, TargetShadow, TargetNormal, TargetOcclusion };
+    enum VertexFormat { FmtTrack, FmtNode, FmtFloor, FmtQuad };
+    enum PipelineState { StateDefault, StateNoDepth, StateStencilVolume, StateStencilMask };
 
-    void initFloorMesh();
-    void initTextures();
-    void initShaders();
+    struct DrawCmd
+    {
+        QRhiGraphicsPipeline *pipeline;
+        QRhiShaderResourceBindings *srb;
+        quint32 uniformOffset;
+        QRhiBuffer *vbuf;
+        QRhiBuffer *ibuf;   // null for non-indexed draws
+        quint32 count;
+        quint32 first;
+    };
+    typedef QVector<DrawCmd> DrawList;
+
+    // setup
+    void createResources();
+    void releaseAll();
+    void resizeOffscreenTargets(const QSize &size);
+    void rebuildShaderResourceBindings();
+    void createStaticMeshes(QRhiResourceUpdateBatch *u);
+    void createTextures(QRhiResourceUpdateBatch *u);
+    void applyPendingGroundTexture(QRhiResourceUpdateBatch *u);
+    QRhiTexture *textureFromImage(const QImage &image, QRhiResourceUpdateBatch *u);
+    QRhiTexture *cubeTextureFromFiles(const char *negx, const char *negy, const char *negz,
+                                      const char *posx, const char *posy, const char *posz,
+                                      QRhiResourceUpdateBatch *u);
+    QRhiGraphicsPipeline *pipeline(Program prog, QRhiGraphicsPipeline::Topology topology,
+                                   VertexFormat format, Target target, PipelineState state = StateDefault);
+    QRhiShaderResourceBindings *srbFor(Program prog);
+    void uploadMesh(trackMesh *mesh, QRhiResourceUpdateBatch *u);
+
+    // per frame
+    quint32 allocUniforms(const SceneUniforms &uniforms);
+    SceneUniforms baseUniforms() const;
+    glm::mat4 anchorFor(track *myTrack) const;
+    void computeCorners(SceneUniforms &uniforms) const;
+    void addDraw(DrawList &list, QRhiGraphicsPipeline *ps, Program prog, quint32 uniformOffset,
+                 QRhiBuffer *vbuf, quint32 count, QRhiBuffer *ibuf = nullptr, quint32 first = 0);
+    void addTrackGeometry(DrawList &list, trackMesh *mesh, Program prog, Target target,
+                          PipelineState state, quint32 offset, quint32 supportOffset);
+    void prepareTrack(DrawList &list, trackHandler *_track, bool toNormalMap);
+    void prepareSimpleSM(DrawList &list, trackHandler *_track);
+    void prepareShadowVolumes(DrawList &list);
+    void prepareOcclusion(DrawList &normalList, DrawList &occlusionList);
+    void prepareFloor(DrawList &list);
+    void prepareSky(DrawList &list);
+    void recordPass(QRhiCommandBuffer *cb, QRhiRenderTarget *rt, const QColor &clear,
+                    const DrawList &list, QRhiResourceUpdateBatch *u);
+
     void moveCamera();
     void buildMatrices(float offset);
     void updateLoD();
-
-    void drawFloor();
-    void drawSky();
-    void drawTrack(trackHandler* _track, bool toNormalMap = false);
-    void drawSimpleSM(trackHandler* _track);
-    void drawShadowVolumes();
-    void drawOcclusion();
-    void drawDebug();
-    void drawOculus();
-
-    void legacyDrawFloor();
-    void legacyDrawTrack(trackHandler* _track);
 
     QPoint mousePos;
 
@@ -123,17 +154,6 @@ private:
     glm::vec3 freeFlyDir;
     glm::vec3 freeFlySide;
     glm::vec3 cameraDir;
-    float fIPD;
-    float fEyeToScreen;
-    glm::vec4 HmdWarp;
-    float lensSep;
-    float hScreenSize;
-    float vScreenSize;
-#ifdef USE_OVR
-    OVR::SensorDevice* sensor;
-    OVR::SensorFusion* sensFusion;
-#endif
-    glm::vec3 headPos;
 
     int cameraJump;
     float cameraBoost;
@@ -142,46 +162,68 @@ private:
     glm::mat4x4 ProjectionModelMatrix;
     glm::mat4x4 ModelMatrix;
     glm::mat4x4 ProjectionMatrix;
+    glm::mat4x4 clipSpaceCorr;
 
-    myTexture* floorTexture;
-    myTexture* rasterTexture;
-    myTexture* metalTexture;
-    myTexture* skyTexture;
-
-    myFramebuffer* simpleShadowFb;
-    myFramebuffer* shadowVolumeFb;
-    myFramebuffer* normalMapFb;
-    myFramebuffer* occlusionFb;
-
-    myFramebuffer* preDistortionFb;
-
-    GLuint drawBorder;
-
-    mesh_t floorMesh;
-    mesh_t skyMesh;
-    myShader* floorShader;
-    myShader* skyShader;
-    myShader* trackShader;
-    myShader* simpleSMShader;
-    myShader* shadowVolumeShader;
-    myShader* normalMapShader;
-    myShader* occlusionShader;
-    myShader* oculusShader;
-
-    myShader* debugShader;
+    int drawBorder;
 
     int viewPortWidth, viewPortHeight;
 
     QElapsedTimer frameTimer;
     float renderTime;
-    float lens;
     float fov;
 
     int shadowMode;
     float floorOpacity;
-    int initialized;
+    bool initialized;
+    bool ready;
 
     glm::vec3 lightDir;
+
+    QString rendererString;
+    QImage pendingGroundTexture;
+
+    // RHI resources (owned)
+    QRhi *m_rhi;
+    QShader m_vs[ProgCount];
+    QShader m_fs[ProgCount];
+
+    QRhiBuffer *m_ubuf;
+    QByteArray m_uniformData;
+    quint32 m_uniformSlotSize;
+
+    QRhiBuffer *m_floorVbuf;
+    QRhiBuffer *m_quadVbuf;
+
+    QRhiTexture *m_rasterTexture;
+    QRhiTexture *m_floorTexture;
+    QRhiTexture *m_metalTexture;
+    QRhiTexture *m_skyTexture;
+
+    QRhiSampler *m_nearestClamp;
+    QRhiSampler *m_linearRepeat;
+    QRhiSampler *m_linearMirror;
+    QRhiSampler *m_cubeSampler;
+
+    QSize m_offscreenSize;
+    QRhiTexture *m_shadowTex;          // simple shadows (mode 0) or shadow volumes (mode > 0)
+    QRhiRenderBuffer *m_shadowDs;
+    QRhiTextureRenderTarget *m_shadowRt;
+    QRhiRenderPassDescriptor *m_shadowRp;
+    QRhiTexture *m_normalTex;
+    QRhiRenderBuffer *m_normalDs;
+    QRhiTextureRenderTarget *m_normalRt;
+    QRhiRenderPassDescriptor *m_normalRp;
+    QRhiTexture *m_occlusionTex;
+    QRhiTextureRenderTarget *m_occlusionRt;
+    QRhiRenderPassDescriptor *m_occlusionRp;
+
+    QRhiShaderResourceBindings *m_srbPlain;
+    QRhiShaderResourceBindings *m_srbTrack;
+    QRhiShaderResourceBindings *m_srbFloor;
+    QRhiShaderResourceBindings *m_srbSky;
+    QRhiShaderResourceBindings *m_srbOcclusion;
+
+    QHash<quint32, QRhiGraphicsPipeline*> m_pipelines;
 };
 
 #endif // GLVIEWWIDGET_H

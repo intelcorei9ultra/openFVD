@@ -1,12 +1,30 @@
-#version 130
+#version 440
 
-uniform float uFill;
-in vec4 pos;
+// Shared by every shader; must match SceneUniforms in renderer/glviewwidget.h.
+layout(std140, binding = 0) uniform SceneBlock {
+    mat4 projectionMatrix;
+    mat4 modelMatrix;
+    mat4 anchorBase;
+    vec4 eyePos;
+    vec4 lightDir;
+    vec4 defaultColor;
+    vec4 sectionColor;
+    vec4 transitionColor;
+    vec4 cornerTL;
+    vec4 cornerTR;
+    vec4 cornerBL;
+    vec4 cornerBR;
+    vec4 params;    // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    ivec4 flags;    // x: color mode, y: floor border, z: floor grid
+} u;
 
-out vec4 visibility;
+layout(location = 0) in vec4 pos;
+
+layout(location = 0) out vec4 visibility;
 
 void main(void)
 {
-    if(uFill > 0.5) visibility = vec4(uFill, uFill, uFill, 1);
-    else visibility = vec4(pos.y/200, pos.y/200, pos.y/200, 1);
+    float fill = u.params.y;
+    if(fill > 0.5) visibility = vec4(fill, fill, fill, 1.);
+    else visibility = vec4(pos.y/200., pos.y/200., pos.y/200., 1.);
 }

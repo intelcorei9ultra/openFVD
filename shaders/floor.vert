@@ -1,19 +1,35 @@
-#version 130
+#version 440
 
-in vec3 aPosition;
-out vec2 rasterCoord;
-out vec2 floorCoord;
-out vec4 screenCoord;
-uniform mat4 projectionMatrix;
-uniform mat4 modelMatrix;
-uniform vec3 eyePos;
+// Shared by every shader; must match SceneUniforms in renderer/glviewwidget.h.
+layout(std140, binding = 0) uniform SceneBlock {
+    mat4 projectionMatrix;
+    mat4 modelMatrix;
+    mat4 anchorBase;
+    vec4 eyePos;
+    vec4 lightDir;
+    vec4 defaultColor;
+    vec4 sectionColor;
+    vec4 transitionColor;
+    vec4 cornerTL;
+    vec4 cornerTR;
+    vec4 cornerBL;
+    vec4 cornerBR;
+    vec4 params;    // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    ivec4 flags;    // x: color mode, y: floor border, z: floor grid
+} u;
+
+layout(location = 0) in vec3 aPosition;
+
+layout(location = 0) out vec2 rasterCoord;
+layout(location = 1) out vec2 floorCoord;
+layout(location = 2) out vec4 screenCoord;
 
 void main(void)
 {
-    vec3 eye = eyePos.xyz;
-    eye.y = 0;
-    gl_Position = projectionMatrix * modelMatrix * vec4(aPosition + eye, 1);
-    rasterCoord = 0.1*(aPosition.xz+eye.xz+vec2(5, 5));
-    floorCoord = (aPosition.xz+eye.xz+vec2(220, 220))/440.;
+    vec3 eye = u.eyePos.xyz;
+    eye.y = 0.;
+    gl_Position = u.projectionMatrix * u.modelMatrix * vec4(aPosition + eye, 1.);
+    rasterCoord = 0.1*(aPosition.xz+eye.xz+vec2(5., 5.));
+    floorCoord = (aPosition.xz+eye.xz+vec2(220., 220.))/440.;
     screenCoord = gl_Position;
 }

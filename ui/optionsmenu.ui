@@ -135,7 +135,7 @@
            </font>
           </property>
           <property name="text">
-           <string>detected OpenGL driver: </string>
+           <string>graphics device: </string>
           </property>
           <property name="alignment">
            <set>Qt::AlignCenter</set>

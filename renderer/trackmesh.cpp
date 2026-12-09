@@ -24,21 +24,22 @@
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
 
+static QSet<trackMesh*>& allMeshes()
+{
+    static QSet<trackMesh*> meshes;
+    return meshes;
+}
+
 trackMesh::trackMesh(track* parent)
 {
     isInit = false;
 
-    if(!glView->legacyMode)
+    for(int i = 0; i < GpuBufferCount; ++i)
     {
-        glGenVertexArrays(5, TrackObject);
-        glGenBuffers(7, TrackBuffer);
-        glGenBuffers(5, TrackIndices);
-        glGenVertexArrays(5, HeartObject);
-        glGenBuffers(5, HeartBuffer);
-        glGenBuffers(5, HeartIndices);
-        glGenVertexArrays(1, ShadowObject);
-        glGenBuffers(1, ShadowBuffer);
+        gpu[i] = NULL;
     }
+    gpuDirty = true;
+    allMeshes().insert(this);
 
     trackVertexSize = 0;
     numRails = 0;
@@ -50,32 +51,32 @@ trackMesh::trackMesh(track* parent)
 }
 
 void trackMesh::init() {
-    if(!glView->legacyMode)
-    {
-        glGenVertexArrays(5, TrackObject);
-        glGenBuffers(7, TrackBuffer);
-        glGenBuffers(5, TrackIndices);
-        glGenVertexArrays(5, HeartObject);
-        glGenBuffers(5, HeartBuffer);
-        glGenBuffers(5, HeartIndices);
-        glGenVertexArrays(1, ShadowObject);
-        glGenBuffers(1, ShadowBuffer);
-    }
-
     isInit = true;
     buildMeshes(0);
 }
 
 trackMesh::~trackMesh()
 {
-    if(!glView->legacyMode)
+    allMeshes().remove(this);
+    releaseGpuBuffers();
+}
+
+void trackMesh::releaseGpuBuffers()
+{
+    for(int i = 0; i < GpuBufferCount; ++i)
     {
-        glDeleteVertexArrays(5, TrackObject);
-        glDeleteVertexArrays(5, HeartObject);
-        glDeleteBuffers(7, TrackBuffer);
-        glDeleteBuffers(5, HeartBuffer);
-        glDeleteBuffers(5, TrackIndices);
-        glDeleteBuffers(5, HeartIndices);
+        if(gpu[i]) gpu[i]->deleteLater();
+        gpu[i] = NULL;
+    }
+    gpuDirty = true;
+}
+
+// Called by glViewWidget before its QRhi goes away.
+void trackMesh::releaseAllGpuBuffers()
+{
+    for(trackMesh* mesh : allMeshes())
+    {
+        mesh->releaseGpuBuffers();
     }
 }
 
@@ -1131,8 +1132,6 @@ int trackMesh::createShadowBox(QVector<meshnode_t> &list, glm::vec3 P1l, glm::ve
 
 void trackMesh::buildMeshes(int fromNode)
 {
-    if(glView->legacyMode) return;
-
     //rails.clear();
     //crossties.clear();
     rendersupports.clear();
@@ -3413,116 +3412,8 @@ void trackMesh::recolorTrack()
 
 void trackMesh::updateVertexArrays()
 {
-    if(!glView->legacyMode)
-    {
-    glBindVertexArray(TrackObject[0]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[0]);  // Spine
-    glBufferData(GL_ARRAY_BUFFER, rails.size()*sizeof(tracknode_t), rails.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[0]);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, pipeIndices.size()*sizeof(int), pipeIndices.data(), GL_STATIC_DRAW);
-
-
-    glBindVertexArray(TrackObject[3]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[3]);  // Crossties
-    glBufferData(GL_ARRAY_BUFFER, crossties.size()*sizeof(tracknode_t), crossties.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-
-    glBindVertexArray(TrackObject[4]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[6]);  // Supports
-    glBufferData(GL_ARRAY_BUFFER, rendersupports.size()*sizeof(tracknode_t), rendersupports.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-
-    glBindVertexArray(HeartObject[0]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[0]);  // Heartline
-    glBufferData(GL_ARRAY_BUFFER, heartline.size()*sizeof(meshnode_t), heartline.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(HeartObject[1]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[1]);  // Rail Shadows
-    glBufferData(GL_ARRAY_BUFFER, railshadows.size()*sizeof(meshnode_t), railshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[1]);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, shadowIndices.size()*sizeof(int), shadowIndices.data(), GL_STATIC_DRAW);
-
-    glBindVertexArray(HeartObject[3]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[3]);  // Shadow Supports
-    glBufferData(GL_ARRAY_BUFFER, supportshadows.size()*sizeof(meshnode_t), supportshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(HeartObject[4]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[4]);  // Shadow Crossties
-    glBufferData(GL_ARRAY_BUFFER, crosstieshadows.size()*sizeof(meshnode_t), crosstieshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(0);
-    }
+    // uploaded by glViewWidget on the next frame
+    gpuDirty = true;
 }
 
 void trackMesh::createIndices()
@@ -3665,15 +3556,4 @@ void trackMesh::createIndices()
     }
 
     updateVertexArrays();
-    /*if(!glView->legacyMode)
-    {
-        glBindVertexArray(TrackObject[0]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[0]);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, pipeIndices.size()*sizeof(int), pipeIndices.data(), GL_STATIC_DRAW);
-
-        glBindVertexArray(HeartObject[1]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[1]);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, shadowIndices.size()*sizeof(int), shadowIndices.data(), GL_STATIC_DRAW);
-        glBindVertexArray(0);
-    }*/
 }
