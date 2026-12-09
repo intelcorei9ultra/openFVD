@@ -25,6 +25,10 @@
 #include "glviewwidget.h"
 #include "mainwindow.h"
 #include "trackmesh.h"
+#include "theme.h"
+#include <QComboBox>
+#include <QGridLayout>
+#include <QLabel>
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
@@ -35,6 +39,7 @@ optionsMenu::optionsMenu(QWidget *parent) :
 {
     maxUndoChanges = 50000;
     phantomChanges = false;
+    theme = Theme::Default;  // older options files have no theme entry
 
 #ifdef Q_OS_MAC
     this->setFixedSize(700, 700);
@@ -86,6 +91,22 @@ optionsMenu::optionsMenu(QWidget *parent) :
     // glPolicy is still read and written so existing options files keep working.
     ui->distanceLabel_2->setVisible(false);
     ui->glBox->setVisible(false);
+
+    // GUI theme picker, added below the existing rows of the general options grid.
+    QLabel* themeLabel = new QLabel(QString("GUI theme"), this);
+    themeLabel->setFont(ui->distanceLabel_2->font());
+    themeLabel->setAlignment(Qt::AlignCenter);
+    themeBox = new QComboBox(this);
+    themeBox->addItems(Theme::names());
+    themeBox->setMaxVisibleItems(Theme::count());
+    const int themeRow = ui->gridLayout_3->rowCount();
+    ui->gridLayout_3->addWidget(themeLabel, themeRow, 0);
+    ui->gridLayout_3->addWidget(themeBox, themeRow, 1, 1, 3);
+    themeBox->setCurrentIndex(theme);
+    themeOnOpen = theme;
+    connect(themeBox, &QComboBox::currentIndexChanged, this, &optionsMenu::onThemeBox_currentIndexChanged);
+    connect(this, &QDialog::rejected, this, &optionsMenu::onRejected);
+    Theme::apply(theme);
 
     ui->gridBox->setChecked(drawGrid);
 
@@ -573,6 +594,8 @@ void optionsMenu::saveToOptionsFile()   // Ercan: Config file Erstellung hier
     fout << "selYawLine " << yawColor[2].red() << " " << yawColor[2].green() << " " << yawColor[2].blue() << " " << yawColor[2].alpha() << "\n";
     fout << "selYawBack " << yawColor[3].red() << " " << yawColor[3].green() << " " << yawColor[3].blue() << " " << yawColor[3].alpha() << "\n";
 
+    fout << "theme " << Theme::key(theme).toStdString() << "\n";
+
     fout.close();
 }
 
@@ -901,8 +924,33 @@ bool optionsMenu::loadFromOptionsFile()   // Ercan: Config file Auslesen hier
     yawColor[3].setAlpha(QString(input).toInt(&ok));
     if(!ok) return false;
 
+    // Optional entries added later; missing ones keep their defaults.
+    if((fin >> input) && QString(input) == "theme" && (fin >> input))
+    {
+        theme = Theme::fromKey(QString(input));
+    }
+
     fin.close();
     return true;
+}
+
+void optionsMenu::showEvent(QShowEvent* event)
+{
+    themeOnOpen = theme;
+    QDialog::showEvent(event);
+}
+
+void optionsMenu::onThemeBox_currentIndexChanged(int index)
+{
+    theme = index;
+    Theme::apply(theme);    // live preview; saved on OK, reverted on Cancel
+}
+
+void optionsMenu::onRejected()
+{
+    if(theme == themeOnOpen) return;
+    theme = themeOnOpen;
+    themeBox->setCurrentIndex(theme);
 }
 
 void optionsMenu::on_measureBox_currentIndexChanged(int index)

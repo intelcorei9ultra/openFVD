@@ -72,6 +72,7 @@ SOURCES += main.cpp\
     ui/qcustomplot.cpp \
     ui/projectwidget.cpp \
     ui/optionsmenu.cpp \
+    ui/theme.cpp \
     ui/objectexporter.cpp \
     ui/mytreewidget.cpp \
     ui/myqdoublespinbox.cpp \
@@ -112,6 +113,7 @@ HEADERS  += core/undohandler.h \
     ui/qcustomplot.h \
     ui/projectwidget.h \
     ui/optionsmenu.h \
+    ui/theme.h \
     ui/objectexporter.h \
     ui/mytreewidget.h \
     ui/myqdoublespinbox.h \
