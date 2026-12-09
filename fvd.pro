@@ -26,6 +26,7 @@
 #    driver at runtime; macOS (no native Vulkan) has no 3D view for now.
 # glm (tested with 0.9.5.1-1)
 # lib3ds
+# cgltf 1.15 (bundled in 3rdparty/cgltf, MIT) for custom track style meshes
 
 !versionAtLeast(QT_VERSION, 6.7.0) {
     error("FVD++ needs Qt 6.7 or newer (QRhiWidget)")
@@ -41,6 +42,8 @@ QT       += gui-private shadertools-private
 #          rtti
 
 TARGET = FVD
+
+INCLUDEPATH += "./3rdparty/cgltf/"
 TEMPLATE = app
 
 SOURCES += main.cpp\
@@ -62,6 +65,7 @@ SOURCES += main.cpp\
     core/mnode.cpp \
     core/function.cpp \
     core/exportfuncs.cpp \
+    core/trackstyle.cpp \
     osx/common.cpp \
     renderer/trackmesh.cpp \
     renderer/glviewwidget.cpp \
@@ -103,6 +107,8 @@ HEADERS  += core/undohandler.h \
     core/mnode.h \
     core/function.h \
     core/exportfuncs.h \
+    core/trackstyle.h \
+    3rdparty/cgltf/cgltf.h \
     osx/common.h \
     renderer/trackmesh.h \
     renderer/glviewwidget.h \
@@ -194,7 +200,8 @@ macx {
 }
 
 RESOURCES += \
-    resources.qrc
+    resources.qrc \
+    track_styles.qrc
 
 OTHER_FILES += \
     winicon.rc \
@@ -215,6 +222,7 @@ OTHER_FILES += \
     shaders/metal.dat \
     shaders/floor.vert \
     shaders/floor.frag \
+    shaders/style.vert \
     metalnormals.png \
     readme.txt \
     sky/negx.jpg \

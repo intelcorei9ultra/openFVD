@@ -26,19 +26,111 @@
 
 #include "trackproperties.h"
 #include "ui_trackproperties.h"
+#include "trackstyle.h"
 #include <QColorDialog>
+#include <QComboBox>
+#include <QLabel>
+#include <QStandardItemModel>
 
 
 extern MainWindow* gloParent;
+
+namespace {
+// A non-selectable group heading inside a combo box.
+void addHeading(QComboBox* box, const QString& text)
+{
+    box->addItem(text);
+    QStandardItemModel* model = qobject_cast<QStandardItemModel*>(box->model());
+    QStandardItem* item = model->item(box->count()-1);
+    item->setFlags(item->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEnabled));
+    QFont font = item->font();
+    font.setBold(true);
+    item->setFont(font);
+}
+}
 
 TrackProperties::TrackProperties(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::TrackProperties)
 {
+    coasterBox = NULL;
+    gaugeLabel = NULL;
+    clearanceBox = NULL;
     ui->setupUi(this);
     curTrack = NULL;
     colorPicker = new QColorDialog(this);
     colorPicker->setOption(QColorDialog::ShowAlphaChannel, false);
+
+    // The .ui file has a fixed size; let the layout size the dialog now that
+    // it has more rows.
+    setMinimumSize(0, 0);
+    setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    layout()->setSizeConstraint(QLayout::SetFixedSize);
+
+    // Coaster type presets set the heartline height.
+    coasterBox = new QComboBox(this);
+    coasterBox->addItem(tr("Custom"));
+    for(int i = 0; i < coasterPresetCount; ++i)
+    {
+        coasterBox->addItem(QString::fromUtf8(coasterPresets[i].name), i);
+    }
+    coasterBox->setMaxVisibleItems(20);
+    gaugeLabel = new QLabel(this);
+    gaugeLabel->setEnabled(false);
+
+    // Custom styles after the built-in ones.
+    builtinStyles = ui->styleBox->count();
+    clearanceBox = new QComboBox(this);
+    clearanceBox->addItem(tr("None"), QString());
+    bool firstCustom = true;
+    for(const TrackStyle::Info& info : TrackStyle::available())
+    {
+        if(info.clearance)
+        {
+            clearanceBox->addItem(info.displayName(), info.path);
+        }
+        else
+        {
+            if(firstCustom)
+            {
+                ui->styleBox->insertSeparator(ui->styleBox->count());
+                addHeading(ui->styleBox, tr("Custom styles"));
+                firstCustom = false;
+            }
+            ui->styleBox->addItem(info.displayName(), info.path);
+        }
+    }
+    ui->styleBox->setMaxVisibleItems(25);
+    clearanceBox->setMaxVisibleItems(25);
+
+    QGridLayout* grid = ui->gridLayout_3;
+    int row = grid->rowCount();
+    grid->addWidget(new QLabel(tr("Coaster Type"), this), row, 0);
+    grid->addWidget(coasterBox, row, 1, 1, 2);
+    grid->addWidget(gaugeLabel, row+1, 1, 1, 2);
+    grid->addWidget(new QLabel(tr("Clearance Envelope"), this), row+2, 0);
+    grid->addWidget(clearanceBox, row+2, 1, 1, 2);
+
+    connect(coasterBox, SIGNAL(activated(int)), this, SLOT(onCoasterBox_activated(int)));
+}
+
+void TrackProperties::onCoasterBox_activated(int index)
+{
+    if(index <= 0)
+    {
+        gaugeLabel->clear();
+        return;
+    }
+    const CoasterPreset& preset = coasterPresets[coasterBox->itemData(index).toInt()];
+    ui->heartlineBox->setValue(preset.heartline);
+    gaugeLabel->setText(tr("Heartline %1 m, gauge %2 m").arg(preset.heartline).arg(preset.gauge));
+}
+
+void TrackProperties::selectStyle(QComboBox* box, const QString& path, int fallback)
+{
+    int index = path.isEmpty() ? -1 : box->findData(path);
+    if(index < 0) index = fallback;
+    box->setCurrentIndex(index);
 }
 
 TrackProperties::~TrackProperties()
@@ -52,8 +144,16 @@ void TrackProperties::on_frictionBox_valueChanged(double)
 {
 }
 
-void TrackProperties::on_heartlineBox_valueChanged(double)
+void TrackProperties::on_heartlineBox_valueChanged(double value)
 {
+    // Typing a different height leaves the selected coaster type.
+    if(!coasterBox) return;
+    const int index = coasterBox->currentIndex();
+    if(index > 0 && qAbs(coasterPresets[coasterBox->itemData(index).toInt()].heartline - value) > 0.001f)
+    {
+        coasterBox->setCurrentIndex(0);
+        gaugeLabel->clear();
+    }
 }
 
 void TrackProperties::on_defaultColorButton_released()
@@ -186,8 +286,20 @@ void TrackProperties::on_buttonBox_accepted()
     }
 
 
-    if(curTrack->trackData->style != (enum trackStyle)ui->styleBox->currentIndex()) {
-        curTrack->trackData->style = (enum trackStyle)ui->styleBox->currentIndex();
+    const int styleIndex = ui->styleBox->currentIndex();
+    const QString customStyle = styleIndex >= builtinStyles ? ui->styleBox->currentData().toString() : QString();
+    const QString clearanceStyle = clearanceBox->currentData().toString();
+    bool styleChanged = false;
+    if(styleIndex < builtinStyles && curTrack->trackData->style != (enum trackStyle)styleIndex) {
+        curTrack->trackData->style = (enum trackStyle)styleIndex;
+        styleChanged = true;
+    }
+    if(curTrack->trackData->customStyle != customStyle || curTrack->trackData->clearanceStyle != clearanceStyle) {
+        curTrack->trackData->customStyle = customStyle;
+        curTrack->trackData->clearanceStyle = clearanceStyle;
+        styleChanged = true;
+    }
+    if(styleChanged) {
         curTrack->mMesh->buildMeshes(0);
         curTrack->trackData->hasChanged = true;
     }
@@ -223,9 +335,19 @@ void TrackProperties::openForTrack(trackHandler* _curTrack)
         ui->transitionColorButton->setPalette(palette);
 
         ui->drawBox->setCurrentIndex(curTrack->trackData->drawHeartline);
-        ui->styleBox->setCurrentIndex(curTrack->trackData->style);
         ui->wireframeBox->setChecked(curTrack->mMesh->isWireframe);
 
     }
+    // Always refresh the style pickers; they can change without reopening for
+    // another track (loading a file, undo).
+    selectStyle(ui->styleBox, curTrack->trackData->customStyle, curTrack->trackData->style);
+    selectStyle(clearanceBox, curTrack->trackData->clearanceStyle, 0);
+    int preset = 0;
+    for(int i = 0; i < coasterPresetCount && !preset; ++i)
+    {
+        if(qAbs(coasterPresets[i].heartline - curTrack->trackData->fHeart) < 0.001f) preset = i + 1;
+    }
+    coasterBox->setCurrentIndex(preset);
+    onCoasterBox_activated(preset);
     this->show();
 }

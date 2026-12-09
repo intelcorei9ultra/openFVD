@@ -20,6 +20,8 @@
 #include "mainwindow.h"
 #include "optionsmenu.h"
 #include "mnode.h"
+#include "trackstyle.h"
+#include <cmath>
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
@@ -40,6 +42,10 @@ trackMesh::trackMesh(track* parent)
     }
     gpuDirty = true;
     allMeshes().insert(this);
+    styleLength = 0.f;
+    styleSrb = NULL;
+    styleSrbBuffer = NULL;
+    styleSrbGeneration = 0;
 
     trackVertexSize = 0;
     numRails = 0;
@@ -68,6 +74,9 @@ void trackMesh::releaseGpuBuffers()
         if(gpu[i]) gpu[i]->deleteLater();
         gpu[i] = NULL;
     }
+    if(styleSrb) styleSrb->deleteLater();
+    styleSrb = NULL;
+    styleSrbBuffer = NULL;
     gpuDirty = true;
 }
 
@@ -2554,8 +2563,134 @@ void trackMesh::buildMeshes(int fromNode)
         }
     }
     createIndices();
+    buildStyle();
     updateVertexArrays();
     return;
+}
+
+void trackMesh::buildStyle()
+{
+    styleSpline.clear();
+    styleInstances.clear();
+    styleDraws.clear();
+    styleLength = 0.f;
+
+    const bool useStyle = !trackData->customStyle.isEmpty() && !isWireframe;
+    if((!useStyle && trackData->clearanceStyle.isEmpty()) || trackData->lSections.isEmpty()) return;
+
+    static QHash<QString, TrackStyle> parsed;
+    auto styleFor = [](const QString &path) -> const TrackStyle* {
+        if(path.isEmpty()) return NULL;
+        if(!parsed.contains(path))
+        {
+            TrackStyle loaded;
+            if(!loaded.load(path))
+            {
+                qWarning("Could not load track style %s", qPrintable(path));
+            }
+            parsed.insert(path, loaded);
+        }
+        const TrackStyle &style = parsed[path];
+        return style.path.isEmpty() ? NULL : &style;
+    };
+
+    // Every node of the track in order, with its section for the selection state.
+    struct NodeRef { mnode* node; section* sec; int index; };
+    QVector<NodeRef> nodes;
+    for(int s = 0; s < trackData->lSections.size(); ++s)
+    {
+        section* sec = trackData->lSections[s];
+        for(int i = (s == 0 ? 0 : 1); i < sec->lNodes.size(); ++i)
+        {
+            nodes.append({ &sec->lNodes[i], sec, i });
+        }
+    }
+    if(nodes.size() < 2) return;
+
+    const float length = nodes.last().node->fTotalLength;
+    const float heart = trackData->fHeart;
+    const bool isCurrent = trackData == gloParent->curTrack();
+    auto selection = [&](const NodeRef &ref) {
+        if(!isCurrent || ref.sec != trackData->activeSection) return 0.f;
+        return ref.sec->isInFunction(ref.index, gloParent->selectedFunc) ? 2.f : 1.f;
+    };
+
+    // Sample the track at a fixed step so the shader can index by distance.
+    // One extra sample past the end keeps the shader's i0+1 lookup in range.
+    const int sampleCount = int(std::floor(length/STYLE_SAMPLE_STEP)) + 2;
+    styleSpline.reserve(sampleCount);
+    int cursor = 0;
+    for(int k = 0; k < sampleCount; ++k)
+    {
+        const float d = std::min(k*STYLE_SAMPLE_STEP, length);
+        while(cursor < nodes.size()-2 && nodes[cursor+1].node->fTotalLength <= d) ++cursor;
+        const NodeRef &r0 = nodes[cursor];
+        const NodeRef &r1 = nodes[cursor+1];
+        mnode* n0 = r0.node;
+        mnode* n1 = r1.node;
+        const float d0 = n0->fTotalLength, d1 = n1->fTotalLength;
+        const float t = d1 > d0 ? glm::clamp((d-d0)/(d1-d0), 0.f, 1.f) : 0.f;
+
+        const glm::vec3 norm = glm::normalize(glm::mix(n0->vNorm, n1->vNorm, t));
+        const glm::vec3 lat = glm::normalize(glm::mix(n0->vLatHeart(heart), n1->vLatHeart(heart), t));
+        const glm::vec3 dir = glm::normalize(glm::mix(n0->vDirHeart(heart), n1->vDirHeart(heart), t));
+        const glm::vec3 pos = glm::mix(n0->vPos, n1->vPos, t) + heart*norm;
+        const NodeRef &near = t < 0.5f ? r0 : r1;
+        mnode* n = near.node;
+
+        stylesample_t sample;
+        sample.pos = glm::vec4(pos, n->fVel);
+        sample.lat = glm::vec4(lat, selection(near));
+        sample.norm = glm::vec4(norm, std::fabs(n->fRollSpeed + n->fSmoothSpeed));
+        sample.dir = glm::vec4(dir, std::fabs(n->fFlexion()));
+        sample.forces = glm::vec4(n->forceNormal + n->smoothNormal, std::fabs(n->forceLateral + n->smoothLateral), 0.f, 0.f);
+        styleSpline.append(sample);
+    }
+    styleLength = length;
+
+    const int quality = gloParent->mOptions->meshQuality;
+    const TrackStyle* styles[2] = { useStyle ? styleFor(trackData->customStyle) : NULL, styleFor(trackData->clearanceStyle) };
+    for(int which = 0; which < 2; ++which)
+    {
+    if(!styles[which]) continue;
+    const TrackStyle &style = *styles[which];
+    const bool transparent = which == 1;
+    for(const TrackStyle::Extrusion &e : style.extrusions)
+    {
+        styledraw_t draw;
+        draw.model = TrackStyle::primitive(e.shape, quality);
+        draw.firstInstance = styleInstances.size();
+        for(float d = 0.f; d < length; d += 1.f) styleInstances.append(d);
+        draw.instanceCount = styleInstances.size() - draw.firstInstance;
+        const float sy = e.shape == TrackStyle::Box ? e.size.y : e.size.x;
+        draw.shape = glm::vec4(0.5f*e.size.x, 0.5f*sy, e.offset.x, e.offset.y);
+        draw.minZ = 0.f;
+        draw.smooth = true;
+        draw.color = glm::vec3(0.6f);
+        draw.useColor = false;
+        draw.transparent = transparent;
+        if(draw.model && draw.instanceCount) styleDraws.append(draw);
+    }
+    for(const TrackStyle::Asset &a : style.assets)
+    {
+        styledraw_t draw;
+        draw.model = TrackStyle::model(a.file);
+        if(!draw.model) continue;
+        const float start = std::max(0.f, a.startDist);
+        const float end = a.endDist < 0.f ? length : std::min(length, a.endDist);
+        draw.firstInstance = styleInstances.size();
+        for(float d = start; d <= end; d += a.interval) styleInstances.append(d);
+        draw.instanceCount = styleInstances.size() - draw.firstInstance;
+        draw.shape = glm::vec4(1.f, 1.f, 0.f, 0.f);
+        draw.minZ = draw.model->minZ;
+        draw.smooth = a.smoothAlongSpline;
+        draw.color = a.color;
+        // 0.6/0.7 grey is the "no color" default of openFVeiD styles: follow the track coloring
+        draw.useColor = glm::distance(a.color, glm::vec3(0.6f)) > 0.02f && glm::distance(a.color, glm::vec3(0.7f)) > 0.02f;
+        draw.transparent = transparent;
+        if(draw.instanceCount) styleDraws.append(draw);
+    }
+    }
 }
 
 void trackMesh::build3ds(const int _sec, QVector<float> *_vertices, QVector<unsigned int> *_indices, QVector<unsigned int> *_borders)
@@ -3407,6 +3542,7 @@ void trackMesh::recolorTrack()
 
         crossties[i].selected = (trackData == gloParent->curTrack() && curSection == trackData->activeSection) ? (curSection->isInFunction(node, gloParent->selectedFunc) ? 2.f : 1.f) : 0.f;
     }
+    if(!trackData->customStyle.isEmpty() || !trackData->clearanceStyle.isEmpty()) buildStyle();
     updateVertexArrays();
 }
 

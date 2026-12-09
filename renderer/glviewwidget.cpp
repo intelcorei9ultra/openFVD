@@ -27,6 +27,7 @@
 #include "optionsmenu.h"
 #include "graphwidget.h"
 #include "trackmesh.h"
+#include "trackstyle.h"
 
 #include <algorithm>
 #include <cmath>
@@ -150,6 +151,9 @@ glViewWidget::glViewWidget(QWidget *parent) : QRhiWidget(parent)
     m_srbFloor = nullptr;
     m_srbSky = nullptr;
     m_srbOcclusion = nullptr;
+    m_srbStyleLayout = nullptr;
+    m_styleDummyBuf = nullptr;
+    m_srbGeneration = 1;
 }
 
 glViewWidget::~glViewWidget()
@@ -217,11 +221,14 @@ void glViewWidget::createResources()
     qDebug("Device: %s", info.deviceName.constData());
     qDebug("Samples: %d", sampleCount());
 
-    const char* names[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume" };
+    const char* vertexNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
+                                           "style", "style" };
+    const char* fragmentNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
+                                             "track", "normals" };
     for(int i = 0; i < ProgCount; ++i)
     {
-        m_vs[i] = bakeShader(QString(":/shaders/%1.vert").arg(names[i]), QShader::VertexStage);
-        m_fs[i] = bakeShader(QString(":/shaders/%1.frag").arg(names[i]), QShader::FragmentStage);
+        m_vs[i] = bakeShader(QString(":/shaders/%1.vert").arg(vertexNames[i]), QShader::VertexStage);
+        m_fs[i] = bakeShader(QString(":/shaders/%1.frag").arg(fragmentNames[i]), QShader::FragmentStage);
     }
 
     m_uniformSlotSize = m_rhi->ubufAligned(sizeof(SceneUniforms));
@@ -246,6 +253,11 @@ void glViewWidget::createResources()
     m_srbFloor = m_rhi->newShaderResourceBindings();
     m_srbSky = m_rhi->newShaderResourceBindings();
     m_srbOcclusion = m_rhi->newShaderResourceBindings();
+    m_srbStyleLayout = m_rhi->newShaderResourceBindings();
+
+    // Stands in for a track's spline buffer when building the style layout.
+    m_styleDummyBuf = m_rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, sizeof(stylesample_t));
+    m_styleDummyBuf->create();
 }
 
 void glViewWidget::createStaticMeshes(QRhiResourceUpdateBatch *u)
@@ -484,6 +496,42 @@ void glViewWidget::rebuildShaderResourceBindings()
         QRhiShaderResourceBinding::sampledTexture(1, frag, m_normalTex, m_nearestClamp)
     });
     m_srbOcclusion->create();
+
+    const QVector<QRhiShaderResourceBinding> layoutBindings = styleBindings(m_styleDummyBuf);
+    m_srbStyleLayout->setBindings(layoutBindings.cbegin(), layoutBindings.cend());
+    m_srbStyleLayout->create();
+    ++m_srbGeneration;  // per-track style bindings reference the textures above
+}
+
+QVector<QRhiShaderResourceBinding> glViewWidget::styleBindings(QRhiBuffer *spline) const
+{
+    const QRhiShaderResourceBinding::StageFlags stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+    const QRhiShaderResourceBinding::StageFlags frag = QRhiShaderResourceBinding::FragmentStage;
+    return {
+        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, stages, m_ubuf, sizeof(SceneUniforms)),
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_metalTexture, m_linearMirror),
+        QRhiShaderResourceBinding::sampledTexture(2, frag, m_skyTexture, m_cubeSampler),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp),
+        QRhiShaderResourceBinding::sampledTexture(4, frag, m_occlusionTex, m_nearestClamp),
+        QRhiShaderResourceBinding::bufferLoad(5, QRhiShaderResourceBinding::VertexStage, spline)
+    };
+}
+
+QRhiShaderResourceBindings *glViewWidget::styleSrbFor(trackMesh *mesh)
+{
+    QRhiBuffer *spline = mesh->gpu[trackMesh::StyleSpline];
+    if(!spline) return nullptr;
+    if(!mesh->styleSrb || mesh->styleSrbBuffer != spline || mesh->styleSrbGeneration != m_srbGeneration)
+    {
+        if(mesh->styleSrb) mesh->styleSrb->deleteLater();
+        mesh->styleSrb = m_rhi->newShaderResourceBindings();
+        const QVector<QRhiShaderResourceBinding> bindings = styleBindings(spline);
+        mesh->styleSrb->setBindings(bindings.cbegin(), bindings.cend());
+        mesh->styleSrb->create();
+        mesh->styleSrbBuffer = spline;
+        mesh->styleSrbGeneration = m_srbGeneration;
+    }
+    return mesh->styleSrb;
 }
 
 void glViewWidget::releaseAll()
@@ -494,7 +542,7 @@ void glViewWidget::releaseAll()
     m_pipelines.clear();
 
     QRhiResource* resources[] = {
-        m_srbPlain, m_srbTrack, m_srbFloor, m_srbSky, m_srbOcclusion,
+        m_srbPlain, m_srbTrack, m_srbFloor, m_srbSky, m_srbOcclusion, m_srbStyleLayout, m_styleDummyBuf,
         m_shadowRt, m_shadowRp, m_shadowTex, m_shadowDs,
         m_normalRt, m_normalRp, m_normalTex, m_normalDs,
         m_occlusionRt, m_occlusionRp, m_occlusionTex,
@@ -507,7 +555,12 @@ void glViewWidget::releaseAll()
         delete r;
     }
 
-    m_srbPlain = m_srbTrack = m_srbFloor = m_srbSky = m_srbOcclusion = nullptr;
+    qDeleteAll(m_styleModelBufs);
+    m_styleModelBufs.clear();
+    m_transparentList.clear();
+
+    m_srbPlain = m_srbTrack = m_srbFloor = m_srbSky = m_srbOcclusion = m_srbStyleLayout = nullptr;
+    m_styleDummyBuf = nullptr;
     m_shadowRt = m_normalRt = m_occlusionRt = nullptr;
     m_shadowRp = m_normalRp = m_occlusionRp = nullptr;
     m_shadowTex = m_normalTex = m_occlusionTex = nullptr;
@@ -536,6 +589,8 @@ QRhiShaderResourceBindings *glViewWidget::srbFor(Program prog)
     case ProgFloor: return m_srbFloor;
     case ProgSky: return m_srbSky;
     case ProgOcclusion: return m_srbOcclusion;
+    case ProgStyle:
+    case ProgStyleNormals: return m_srbStyleLayout;
     default: return m_srbPlain;
     }
 }
@@ -561,12 +616,22 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
     case FmtNode:  stride = sizeof(meshnode_t); break;
     case FmtFloor: stride = 6*sizeof(float); break;
     case FmtQuad:  stride = 3*sizeof(float); break;
+    case FmtStyle: stride = sizeof(StyleVertex); break;
     }
 
     // Attribute locations match the old glBindAttribLocation() calls.
     QVector<QRhiVertexInputAttribute> attributes;
     attributes.append(QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0));
-    if(prog == ProgTrack)
+    QVector<QRhiVertexInputBinding> bindings = { QRhiVertexInputBinding(stride) };
+    if(format == FmtStyle)
+    {
+        attributes.append(QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, offsetof(StyleVertex, normal)));
+        attributes.append(QRhiVertexInputAttribute(0, 8, QRhiVertexInputAttribute::Float2, offsetof(StyleVertex, uv)));
+        attributes.append(QRhiVertexInputAttribute(0, 9, QRhiVertexInputAttribute::Float, offsetof(StyleVertex, faceRefZ)));
+        attributes.append(QRhiVertexInputAttribute(1, 10, QRhiVertexInputAttribute::Float, 0));
+        bindings.append(QRhiVertexInputBinding(sizeof(float), QRhiVertexInputBinding::PerInstance));
+    }
+    else if(prog == ProgTrack)
     {
         attributes.append(QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, vel)));
         attributes.append(QRhiVertexInputAttribute(0, 2, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, rollSpeed)));
@@ -582,7 +647,7 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
         attributes.append(QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, offsetof(tracknode_t, normal)));
     }
     QRhiVertexInputLayout layout;
-    layout.setBindings({ QRhiVertexInputBinding(stride) });
+    layout.setBindings(bindings.cbegin(), bindings.cend());
     layout.setAttributes(attributes.cbegin(), attributes.cend());
     ps->setVertexInputLayout(layout);
 
@@ -609,7 +674,7 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
         break;
     }
 
-    const bool depthTest = hasDepthBuffer && (state == StateDefault || state == StateStencilVolume);
+    const bool depthTest = hasDepthBuffer && (state == StateDefault || state == StateStencilVolume || state == StateTransparent);
     ps->setDepthTest(depthTest);
     ps->setDepthWrite(depthTest && state == StateDefault);
     ps->setDepthOp(QRhiGraphicsPipeline::Less);
@@ -720,6 +785,27 @@ void glViewWidget::uploadMesh(trackMesh *mesh, QRhiResourceUpdateBatch *u)
     upload(trackMesh::RailShadowIndices, QRhiBuffer::IndexBuffer, mesh->shadowIndices.constData(), mesh->shadowIndices.size()*sizeof(int));
     upload(trackMesh::SupportShadowVertices, QRhiBuffer::VertexBuffer, mesh->supportshadows.constData(), mesh->supportshadows.size()*sizeof(meshnode_t));
     upload(trackMesh::CrosstieShadowVertices, QRhiBuffer::VertexBuffer, mesh->crosstieshadows.constData(), mesh->crosstieshadows.size()*sizeof(meshnode_t));
+    upload(trackMesh::StyleSpline, QRhiBuffer::StorageBuffer, mesh->styleSpline.constData(), mesh->styleSpline.size()*sizeof(stylesample_t));
+    upload(trackMesh::StyleInstances, QRhiBuffer::VertexBuffer, mesh->styleInstances.constData(), mesh->styleInstances.size()*sizeof(float));
+    uploadStyleModels(mesh, u);
+}
+
+// Style meshes are shared between tracks and never change once loaded.
+void glViewWidget::uploadStyleModels(trackMesh *mesh, QRhiResourceUpdateBatch *u)
+{
+    for(const styledraw_t &draw : mesh->styleDraws)
+    {
+        if(m_styleModelBufs.contains(draw.model)) continue;
+        const quint32 size = quint32(draw.model->vertices.size()*sizeof(StyleVertex));
+        QRhiBuffer *buf = nullptr;
+        if(size)
+        {
+            buf = m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, size);
+            buf->create();
+            u->uploadStaticBuffer(buf, draw.model->vertices.constData());
+        }
+        m_styleModelBufs.insert(draw.model, buf);
+    }
 }
 
 void glViewWidget::applyPendingGroundTexture(QRhiResourceUpdateBatch *u)
@@ -761,6 +847,9 @@ SceneUniforms glViewWidget::baseUniforms() const
     s.cornerBR = glm::vec4(0.f);
     s.params = glm::vec4(floorOpacity, 0.f, 1.f/viewPortWidth, 1.f/viewPortHeight);
     s.flags = glm::ivec4(curTrackShader, drawBorder, gloParent->mOptions->drawGrid ? 1 : 0, 0);
+    s.styleShape = glm::vec4(1.f, 1.f, 0.f, 0.f);
+    s.styleParams = glm::vec4(0.f);
+    s.styleColor = glm::vec4(0.f, 0.f, 0.f, 1.f);
     return s;
 }
 
@@ -800,17 +889,21 @@ void glViewWidget::addDraw(DrawList &list, QRhiGraphicsPipeline *ps, Program pro
     cmd.ibuf = ibuf;
     cmd.count = count;
     cmd.first = first;
+    cmd.instanceBuf = nullptr;
+    cmd.instanceOffset = 0;
+    cmd.instanceCount = 1;
+    cmd.styleMesh = nullptr;
     list.append(cmd);
 }
 
 // Rails, crossties and supports of one track, as drawn by every pass.
 void glViewWidget::addTrackGeometry(DrawList &list, trackMesh *mesh, Program prog, Target target,
-                                    PipelineState state, quint32 offset, quint32 supportOffset)
+                                    PipelineState state, quint32 offset, quint32 supportOffset, bool rails)
 {
     const bool wire = mesh->isWireframe;
     QRhiGraphicsPipeline *strip = pipeline(prog, wire ? QRhiGraphicsPipeline::LineStrip : QRhiGraphicsPipeline::TriangleStrip,
                                            FmtTrack, target, state);
-    if(mesh->gpu[trackMesh::RailIndices])
+    if(rails && mesh->gpu[trackMesh::RailIndices])
     {
         for(int i = 0; i < mesh->pipeBorders.size()-1; ++i)
         {
@@ -821,7 +914,10 @@ void glViewWidget::addTrackGeometry(DrawList &list, trackMesh *mesh, Program pro
 
     QRhiGraphicsPipeline *tris = pipeline(prog, wire ? QRhiGraphicsPipeline::Lines : QRhiGraphicsPipeline::Triangles,
                                           FmtTrack, target, state);
-    addDraw(list, tris, prog, offset, mesh->gpu[trackMesh::CrosstieVertices], mesh->crossties.size());
+    if(rails)
+    {
+        addDraw(list, tris, prog, offset, mesh->gpu[trackMesh::CrosstieVertices], mesh->crossties.size());
+    }
 
     if(wire)
     {
@@ -854,9 +950,10 @@ void glViewWidget::prepareTrack(DrawList &list, trackHandler *_track, bool toNor
 
     if(myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
     {
+        prepareStyle(list, _track, s, toNormalMap);
         s.defaultColor = mesh->isWireframe ? glm::vec4(0.6f, 0.2f, 0.2f, 1.f) : glm::vec4(0.6f, 0.6f, 0.6f, 1.f);
         const quint32 supports = allocUniforms(s);
-        addTrackGeometry(list, mesh, prog, target, StateDefault, base, supports);
+        addTrackGeometry(list, mesh, prog, target, StateDefault, base, supports, !mesh->replacesRails());
     }
 
     if(myTrack->drawHeartline != 1)
@@ -865,6 +962,39 @@ void glViewWidget::prepareTrack(DrawList &list, trackHandler *_track, bool toNor
         const quint32 heart = allocUniforms(s);
         addDraw(list, pipeline(prog, QRhiGraphicsPipeline::LineStrip, FmtTrack, target), prog, heart,
                 mesh->gpu[trackMesh::HeartlineVertices], mesh->heartline.size());
+    }
+}
+
+// Custom style meshes, instanced along the track (shaders/style.vert).
+// Clearance envelopes are see-through and go to m_transparentList.
+void glViewWidget::prepareStyle(DrawList &list, trackHandler *_track, const SceneUniforms &base, bool toNormalMap)
+{
+    trackMesh* mesh = _track->mMesh;
+    if(mesh->styleDraws.isEmpty() || !mesh->gpu[trackMesh::StyleSpline] || !mesh->gpu[trackMesh::StyleInstances]) return;
+
+    const Program prog = toNormalMap ? ProgStyleNormals : ProgStyle;
+    const Target target = toNormalMap ? TargetNormal : TargetMain;
+    for(const styledraw_t &draw : mesh->styleDraws)
+    {
+        if(draw.transparent && toNormalMap) continue;
+        QRhiBuffer *vbuf = m_styleModelBufs.value(draw.model);
+        if(!vbuf) continue;
+
+        SceneUniforms s = base;
+        s.styleShape = draw.shape;
+        s.styleParams = glm::vec4(draw.minZ, _track->trackData->fHeart, mesh->styleLength, draw.smooth ? 1.f : 0.f);
+        s.styleColor = glm::vec4(draw.color, draw.transparent ? 0.3f : 1.f);
+        s.flags.w = draw.useColor ? 1 : 0;
+
+        DrawList &dst = draw.transparent ? m_transparentList : list;
+        addDraw(dst, pipeline(prog, QRhiGraphicsPipeline::Triangles, FmtStyle, target,
+                              draw.transparent ? StateTransparent : StateDefault),
+                prog, allocUniforms(s), vbuf, quint32(draw.model->vertices.size()));
+        DrawCmd &cmd = dst.last();
+        cmd.instanceBuf = mesh->gpu[trackMesh::StyleInstances];
+        cmd.instanceOffset = quint32(draw.firstInstance*sizeof(float));
+        cmd.instanceCount = quint32(draw.instanceCount);
+        cmd.styleMesh = mesh;
     }
 }
 
@@ -982,9 +1112,17 @@ void glViewWidget::recordPass(QRhiCommandBuffer *cb, QRhiRenderTarget *rt, const
             bound = d.pipeline;
         }
         const QRhiCommandBuffer::DynamicOffset dynamicOffset(0, d.uniformOffset);
-        cb->setShaderResources(d.srb, 1, &dynamicOffset);
+        QRhiShaderResourceBindings *srb = d.styleMesh ? styleSrbFor(d.styleMesh) : d.srb;
+        if(!srb) continue;
+        cb->setShaderResources(srb, 1, &dynamicOffset);
         const QRhiCommandBuffer::VertexInput vertexInput(d.vbuf, 0);
-        if(d.ibuf)
+        if(d.instanceBuf)
+        {
+            const QRhiCommandBuffer::VertexInput inputs[2] = { vertexInput, { d.instanceBuf, d.instanceOffset } };
+            cb->setVertexInput(0, 2, inputs);
+            cb->draw(d.count, d.instanceCount);
+        }
+        else if(d.ibuf)
         {
             cb->setVertexInput(0, 1, &vertexInput, d.ibuf, 0, QRhiCommandBuffer::IndexUInt32);
             cb->drawIndexed(d.count, 1, d.first);
@@ -1036,6 +1174,7 @@ void glViewWidget::render(QRhiCommandBuffer *cb)
     // Every draw gets its own uniform slot, so all uniform data for the frame
     // is collected first and uploaded once before the first pass.
     m_uniformData.clear();
+    m_transparentList.clear();
     DrawList shadowList, normalList, occlusionList, mainList;
 
     if(shadowMode > 0)
@@ -1065,6 +1204,7 @@ void glViewWidget::render(QRhiCommandBuffer *cb)
     }
     prepareFloor(mainList);
     prepareSky(mainList);
+    mainList += m_transparentList;
 
     const quint32 uniformBytes = quint32(m_uniformData.size());
     if(uniformBytes > m_ubuf->size())

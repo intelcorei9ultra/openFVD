@@ -15,7 +15,10 @@ layout(std140, binding = 0) uniform SceneBlock {
     vec4 cornerBL;
     vec4 cornerBR;
     vec4 params;    // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
-    ivec4 flags;    // x: color mode, y: floor border, z: floor grid
+    ivec4 flags;    // x: color mode, y: floor border, z: floor grid, w: style uses asset color
+    vec4 styleShape;    // custom styles: xy scale, zw lateral/normal offset
+    vec4 styleParams;   // x: model min z, y: heartline, z: track length, w: smooth along spline
+    vec4 styleColor;    // rgb: asset color, a: opacity
 } u;
 
 layout(binding = 1) uniform sampler2D metalTex;
@@ -47,7 +50,7 @@ void main(void)
     float visible = texture(shadowTex, screenUv).x;
     float ambient = 0.4-0.3*texture(occlusionTex, screenUv).x;
     m_color = (1.-0.1*diffusal)*m_color + 0.1*diffusal*reflection;
-    oFragColor = vec4(ambient*m_color, 1.);
+    oFragColor = vec4(ambient*m_color, u.styleColor.a);
     oFragColor.xyz += visible*(0.5*diffusal*m_color + 0.5*specular*reflection);
     oFragColor.xyz = pow(clamp(oFragColor.xyz, 0., 1.), vec3(1./2.2, 1./2.2, 1./2.2));
 }

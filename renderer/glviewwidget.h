@@ -53,9 +53,12 @@ struct SceneUniforms
     glm::vec4 cornerBL;
     glm::vec4 cornerBR;
     glm::vec4 params;   // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
-    glm::ivec4 flags;   // x: color mode, y: floor border, z: floor grid
+    glm::ivec4 flags;   // x: color mode, y: floor border, z: floor grid, w: style uses asset color
+    glm::vec4 styleShape;   // custom styles: xy scale, zw lateral/normal offset
+    glm::vec4 styleParams;  // x: model min z, y: heartline, z: track length, w: smooth along spline
+    glm::vec4 styleColor;   // rgb: asset color, a: opacity (also used by track.frag)
 };
-static_assert(sizeof(SceneUniforms) == 3*64 + 11*16,"SceneUniforms must match the std140 block in the shaders");
+static_assert(sizeof(SceneUniforms) == 3*64 + 14*16,"SceneUniforms must match the std140 block in the shaders");
 
 class glViewWidget : public QRhiWidget
 {
@@ -92,10 +95,11 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    enum Program { ProgTrack, ProgFloor, ProgSky, ProgNormals, ProgOcclusion, ProgSimpleSM, ProgShadowVolume, ProgCount };
+    enum Program { ProgTrack, ProgFloor, ProgSky, ProgNormals, ProgOcclusion, ProgSimpleSM, ProgShadowVolume,
+                   ProgStyle, ProgStyleNormals, ProgCount };
     enum Target { TargetMain, TargetShadow, TargetNormal, TargetOcclusion };
-    enum VertexFormat { FmtTrack, FmtNode, FmtFloor, FmtQuad };
-    enum PipelineState { StateDefault, StateNoDepth, StateStencilVolume, StateStencilMask };
+    enum VertexFormat { FmtTrack, FmtNode, FmtFloor, FmtQuad, FmtStyle };
+    enum PipelineState { StateDefault, StateNoDepth, StateStencilVolume, StateStencilMask, StateTransparent };
 
     struct DrawCmd
     {
@@ -106,6 +110,10 @@ private:
         QRhiBuffer *ibuf;   // null for non-indexed draws
         quint32 count;
         quint32 first;
+        QRhiBuffer *instanceBuf;    // per-instance vertex buffer, or null
+        quint32 instanceOffset;
+        quint32 instanceCount;
+        trackMesh *styleMesh;       // bindings resolved at record time (styleSrbFor)
     };
     typedef QVector<DrawCmd> DrawList;
 
@@ -134,8 +142,12 @@ private:
     void addDraw(DrawList &list, QRhiGraphicsPipeline *ps, Program prog, quint32 uniformOffset,
                  QRhiBuffer *vbuf, quint32 count, QRhiBuffer *ibuf = nullptr, quint32 first = 0);
     void addTrackGeometry(DrawList &list, trackMesh *mesh, Program prog, Target target,
-                          PipelineState state, quint32 offset, quint32 supportOffset);
+                          PipelineState state, quint32 offset, quint32 supportOffset, bool rails = true);
     void prepareTrack(DrawList &list, trackHandler *_track, bool toNormalMap);
+    void prepareStyle(DrawList &list, trackHandler *_track, const SceneUniforms &base, bool toNormalMap);
+    void uploadStyleModels(trackMesh *mesh, QRhiResourceUpdateBatch *u);
+    QRhiShaderResourceBindings *styleSrbFor(trackMesh *mesh);
+    QVector<QRhiShaderResourceBinding> styleBindings(QRhiBuffer *spline) const;
     void prepareSimpleSM(DrawList &list, trackHandler *_track);
     void prepareShadowVolumes(DrawList &list);
     void prepareOcclusion(DrawList &normalList, DrawList &occlusionList);
@@ -222,6 +234,11 @@ private:
     QRhiShaderResourceBindings *m_srbFloor;
     QRhiShaderResourceBindings *m_srbSky;
     QRhiShaderResourceBindings *m_srbOcclusion;
+    QRhiShaderResourceBindings *m_srbStyleLayout;   // layout template for per-track style bindings
+    QRhiBuffer *m_styleDummyBuf;
+    quint32 m_srbGeneration;                        // bumped when shared bindings change
+    QHash<const void*, QRhiBuffer*> m_styleModelBufs;
+    DrawList m_transparentList;                     // drawn after the floor and sky
 
     QHash<quint32, QRhiGraphicsPipeline*> m_pipelines;
 };
