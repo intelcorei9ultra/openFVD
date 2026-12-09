@@ -52,13 +52,15 @@ struct SceneUniforms
     glm::vec4 cornerTR;
     glm::vec4 cornerBL;
     glm::vec4 cornerBR;
-    glm::vec4 params;   // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    glm::vec4 params;   // x: floor opacity, y: sun shadow depth bias, z: 1/width, w: 1/height
     glm::ivec4 flags;   // x: color mode, y: floor border, z: floor grid, w: style uses asset color
     glm::vec4 styleShape;   // custom styles: xy scale, zw lateral/normal offset
     glm::vec4 styleParams;  // x: model min z, y: heartline, z: track length, w: smooth along spline
     glm::vec4 styleColor;   // rgb: asset color, a: opacity (also used by track.frag)
+    glm::mat4 sunMatrix;    // world -> sun shadow map clip space
+    glm::vec4 sunParams;    // x: pass (0 lit, 1 sun depth, 2 ground shadow), y: track shadows, z: map texel (uv), w: map texel (m)
 };
-static_assert(sizeof(SceneUniforms) == 3*64 + 14*16,"SceneUniforms must match the std140 block in the shaders");
+static_assert(sizeof(SceneUniforms) == 4*64 + 15*16,"SceneUniforms must match the std140 block in the shaders");
 
 class glViewWidget : public QRhiWidget
 {
@@ -71,6 +73,10 @@ public:
     bool loadGroundTexture(QString fileName);
 
     void setBackgroundColor(QColor _background);
+
+    // Free camera placement (used by the --grab developer option).
+    void setCamera(const glm::vec3 &pos, const glm::vec3 &target);
+    void frameAllTracks();      // look at all tracks from above and to the side
 
     int curTrackShader;
     bool povMode;
@@ -95,11 +101,15 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    enum Program { ProgTrack, ProgFloor, ProgSky, ProgNormals, ProgOcclusion, ProgSimpleSM, ProgShadowVolume,
-                   ProgStyle, ProgStyleNormals, ProgCount };
-    enum Target { TargetMain, TargetShadow, TargetNormal, TargetOcclusion };
-    enum VertexFormat { FmtTrack, FmtNode, FmtFloor, FmtQuad, FmtStyle };
-    enum PipelineState { StateDefault, StateNoDepth, StateStencilVolume, StateStencilMask, StateTransparent };
+    // Shadows: the floor shadow is everything above the floor flattened onto
+    // it in screen space (ProgSimpleSM/ProgStyleGround into TargetShadow).
+    // From "medium" up, track parts also shadow each other through a sun
+    // shadow map (ProgSunDepth/ProgStyleSun into TargetSun), sampled by track.frag.
+    enum Program { ProgTrack, ProgFloor, ProgSky, ProgNormals, ProgOcclusion, ProgSimpleSM, ProgSunDepth,
+                   ProgStyle, ProgStyleNormals, ProgStyleSun, ProgStyleGround, ProgCount };
+    enum Target { TargetMain, TargetShadow, TargetNormal, TargetOcclusion, TargetSun };
+    enum VertexFormat { FmtTrack, FmtFloor, FmtQuad, FmtStyle };
+    enum PipelineState { StateDefault, StateNoDepth, StateTransparent };
 
     struct DrawCmd
     {
@@ -114,6 +124,7 @@ private:
         quint32 instanceOffset;
         quint32 instanceCount;
         trackMesh *styleMesh;       // bindings resolved at record time (styleSrbFor)
+        bool styleShadowPass;       // use the style bindings without textures
     };
     typedef QVector<DrawCmd> DrawList;
 
@@ -146,10 +157,12 @@ private:
     void prepareTrack(DrawList &list, trackHandler *_track, bool toNormalMap);
     void prepareStyle(DrawList &list, trackHandler *_track, const SceneUniforms &base, bool toNormalMap);
     void uploadStyleModels(trackMesh *mesh, QRhiResourceUpdateBatch *u);
-    QRhiShaderResourceBindings *styleSrbFor(trackMesh *mesh);
-    QVector<QRhiShaderResourceBinding> styleBindings(QRhiBuffer *spline) const;
-    void prepareSimpleSM(DrawList &list, trackHandler *_track);
-    void prepareShadowVolumes(DrawList &list);
+    QRhiShaderResourceBindings *styleSrbFor(trackMesh *mesh, bool shadowPass);
+    QVector<QRhiShaderResourceBinding> styleBindings(QRhiBuffer *spline, bool shadowPass) const;
+    void prepareStyleShadow(DrawList &list, trackHandler *_track, const SceneUniforms &base, Program prog, Target target);
+    void prepareGroundShadow(DrawList &list, trackHandler *_track);
+    void prepareSunShadow(DrawList &list, trackHandler *_track);
+    bool updateSunMatrix();
     void prepareOcclusion(DrawList &normalList, DrawList &occlusionList);
     void prepareFloor(DrawList &list);
     void prepareSky(DrawList &list);
@@ -190,6 +203,9 @@ private:
     bool ready;
 
     glm::vec3 lightDir;
+    glm::mat4 sunMatrix;
+    glm::vec4 sunParams;    // see SceneUniforms
+    float sunBias;
 
     QString rendererString;
     QImage pendingGroundTexture;
@@ -217,7 +233,12 @@ private:
     QRhiSampler *m_cubeSampler;
 
     QSize m_offscreenSize;
-    QRhiTexture *m_shadowTex;          // simple shadows (mode 0) or shadow volumes (mode > 0)
+    QRhiTexture *m_sunTex;             // sun shadow map (depth seen from the sun)
+    QRhiRenderBuffer *m_sunDs;
+    QRhiTextureRenderTarget *m_sunRt;
+    QRhiRenderPassDescriptor *m_sunRp;
+    bool m_sunReady;                   // cleared at least once (track.frag always binds it)
+    QRhiTexture *m_shadowTex;          // floor shadow in screen space (1 lit, 0 shadow)
     QRhiRenderBuffer *m_shadowDs;
     QRhiTextureRenderTarget *m_shadowRt;
     QRhiRenderPassDescriptor *m_shadowRp;
@@ -235,6 +256,7 @@ private:
     QRhiShaderResourceBindings *m_srbSky;
     QRhiShaderResourceBindings *m_srbOcclusion;
     QRhiShaderResourceBindings *m_srbStyleLayout;   // layout template for per-track style bindings
+    QRhiShaderResourceBindings *m_srbStyleShadowLayout;
     QRhiBuffer *m_styleDummyBuf;
     quint32 m_srbGeneration;                        // bumped when shared bindings change
     QHash<const void*, QRhiBuffer*> m_styleModelBufs;

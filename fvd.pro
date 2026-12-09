@@ -205,8 +205,8 @@ OTHER_FILES += \
     shaders/sky.frag \
     shaders/simpleSM.vert \
     shaders/simpleSM.frag \
-    shaders/shadowVolume.vert \
-    shaders/shadowVolume.frag \
+    shaders/sunDepth.vert \
+    shaders/sunDepth.frag \
     shaders/occlusion.vert \
     shaders/occlusion.frag \
     shaders/normals.frag \

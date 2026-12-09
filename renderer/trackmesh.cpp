@@ -43,9 +43,12 @@ trackMesh::trackMesh(track* parent)
     gpuDirty = true;
     allMeshes().insert(this);
     styleLength = 0.f;
-    styleSrb = NULL;
-    styleSrbBuffer = NULL;
-    styleSrbGeneration = 0;
+    for(int i = 0; i < 2; ++i)
+    {
+        styleSrb[i] = NULL;
+        styleSrbBuffer[i] = NULL;
+        styleSrbGeneration[i] = 0;
+    }
 
     trackVertexSize = 0;
     numRails = 0;
@@ -74,9 +77,12 @@ void trackMesh::releaseGpuBuffers()
         if(gpu[i]) gpu[i]->deleteLater();
         gpu[i] = NULL;
     }
-    if(styleSrb) styleSrb->deleteLater();
-    styleSrb = NULL;
-    styleSrbBuffer = NULL;
+    for(int i = 0; i < 2; ++i)
+    {
+        if(styleSrb[i]) styleSrb[i]->deleteLater();
+        styleSrb[i] = NULL;
+        styleSrbBuffer[i] = NULL;
+    }
     gpuDirty = true;
 }
 

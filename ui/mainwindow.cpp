@@ -45,6 +45,7 @@
 #include <QStandardPaths>
 
 MainWindow* gloParent;
+bool MainWindow::quietMode = false;
 glViewWidget* glView;
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -132,7 +133,7 @@ MainWindow::MainWindow(QWidget *parent) :
 
     QTimer *autosave = new QTimer(this);
     connect(autosave, SIGNAL(timeout()), this, SLOT(doAutoSave()));
-    autosave->start(1000*60);
+    if(!quietMode) autosave->start(1000*60);
 
     connect(this, SIGNAL(emitMessage(QString,int)), ui->statusBar, SLOT(showMessage(QString,int)));
 
@@ -143,7 +144,7 @@ MainWindow::MainWindow(QWidget *parent) :
     markSaved();
 
     // After main() has opened a file from the command line.
-    QTimer::singleShot(0, this, SLOT(offerRecovery()));
+    if(!quietMode) QTimer::singleShot(0, this, SLOT(offerRecovery()));
 }
 
 /* ---------------------------------------------------------------------------

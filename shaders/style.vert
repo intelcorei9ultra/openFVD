@@ -19,11 +19,13 @@ layout(std140, binding = 0) uniform SceneBlock {
     vec4 cornerTR;
     vec4 cornerBL;
     vec4 cornerBR;
-    vec4 params;    // x: floor opacity, y: shadow fill, z: 1/width, w: 1/height
+    vec4 params;    // x: floor opacity, y: unused, z: 1/width, w: 1/height
     ivec4 flags;    // x: color mode, y: floor border, z: floor grid, w: style uses asset color
     vec4 styleShape;    // custom styles: xy scale, zw lateral/normal offset
     vec4 styleParams;   // x: model min z, y: heartline, z: track length, w: smooth along spline
     vec4 styleColor;    // rgb: asset color, a: opacity
+    mat4 sunMatrix;     // world -> sun shadow map clip space
+    vec4 sunParams;     // x: pass (0 lit, 1 sun depth, 2 ground shadow), y: track shadows, z: map texel (uv), w: map texel (m)
 } u;
 
 // Track sampled every 0.1 m, see stylesample_t in renderer/trackmesh.h.
@@ -183,8 +185,23 @@ void main(void)
 
     vec3 warped = iPos - iLat*x - iNorm*y;
     bPosition = u.anchorBase * vec4(warped, 1.);
-    gl_Position = u.projectionMatrix * u.modelMatrix * bPosition;
-    bPosition -= vec4(u.eyePos.xyz, 0.);
+    if(u.sunParams.x > 1.5)
+    {
+        // Ground shadow pass (simpleSM.frag): flatten onto the floor along the light.
+        vec4 ground = bPosition;
+        ground.xyz -= ground.y*u.lightDir.xyz/u.lightDir.y;
+        gl_Position = u.projectionMatrix * u.modelMatrix * ground;
+    }
+    else if(u.sunParams.x > 0.5)
+    {
+        // Sun shadow map pass (sunDepth.frag).
+        gl_Position = u.sunMatrix * bPosition;
+    }
+    else
+    {
+        gl_Position = u.projectionMatrix * u.modelMatrix * bPosition;
+        bPosition -= vec4(u.eyePos.xyz, 0.);
+    }
 
     vec3 n = side*normalize(aNormal / max(abs(vec3(u.styleShape.xy, 1.)), vec3(0.0001)));
     vec3 warpedNormal = normalize(-(nLat*n.x) - (nNorm*n.y) + (nDir*n.z));

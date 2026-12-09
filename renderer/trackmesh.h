@@ -156,9 +156,11 @@ public:
     QVector<float> styleInstances;      // start distance of every instance
     QVector<styledraw_t> styleDraws;
     float styleLength;
-    QRhiShaderResourceBindings* styleSrb;
-    QRhiBuffer* styleSrbBuffer;         // spline buffer styleSrb was made for
-    quint32 styleSrbGeneration;
+    // [0]: full bindings for lit drawing, [1]: uniforms and spline only, for
+    // the shadow passes (which render into textures the full set samples).
+    QRhiShaderResourceBindings* styleSrb[2];
+    QRhiBuffer* styleSrbBuffer[2];      // spline buffer styleSrb was made for
+    quint32 styleSrbGeneration[2];
 
     track* trackData;
 

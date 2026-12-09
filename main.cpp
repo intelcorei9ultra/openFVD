@@ -22,6 +22,10 @@
 #include <QTextStream>
 #include <QDir>
 #include <QStandardPaths>
+#include <QImage>
+#include <QTimer>
+#include "trackmesh.h"
+#include "optionsmenu.h"
 #include "mainwindow.h"
 #include "lenassert.h"
 
@@ -84,7 +88,9 @@ int main(int argc, char *argv[])
 #ifndef Q_OS_MAC
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dataDir);
-    logPath = QFile::encodeName(dataDir + "/fvd.log");
+    // A --grab run must not overwrite the log of an FVD++ that is open.
+    const bool grabbing = QCoreApplication::arguments().contains("--grab");
+    logPath = QFile::encodeName(dataDir + (grabbing ? "/fvd-grab.log" : "/fvd.log"));
 
     FILE* log = fopen(logPath.constData(), "w");
     if(log) {
@@ -94,14 +100,63 @@ int main(int argc, char *argv[])
     qInstallMessageHandler(myMessageHandler);
 #endif
 
-    MainWindow w;
-    w.show();
-    if(argc == 2) {
-        QString fileName(argv[1]);
-        if(fileName.endsWith(".fvd")) {
-            qDebug("starting FVD++ with project %s", argv[1]);
-            w.loadProject(argv[1]);
+    // Developer options (not shown anywhere): render one frame of a project to
+    // an image without showing a window, e.g.
+    //   FVD.exe track.fvd --grab out.png --shadows 1 --track-style :/track_styles/... --camera x,y,z,tx,ty,tz
+    QString projectFile, grabFile, grabStyle, grabClearance, grabCamera;
+    int grabShadows = -1, grabWidth = 1280, grabHeight = 720;
+    const QStringList args = QCoreApplication::arguments();
+    for(int i = 1; i < args.size(); ++i) {
+        const QString& a = args[i];
+        const bool hasValue = i+1 < args.size();
+        if(a == "--grab" && hasValue) grabFile = args[++i];
+        else if(a == "--shadows" && hasValue) grabShadows = args[++i].toInt();
+        else if(a == "--track-style" && hasValue) grabStyle = args[++i];
+        else if(a == "--clearance" && hasValue) grabClearance = args[++i];
+        else if(a == "--camera" && hasValue) grabCamera = args[++i];
+        else if(a == "--size" && hasValue) {
+            const QStringList wh = args[++i].split('x');
+            if(wh.size() == 2) { grabWidth = wh[0].toInt(); grabHeight = wh[1].toInt(); }
         }
+        else if(a.endsWith(".fvd", Qt::CaseInsensitive)) projectFile = a;
+    }
+    MainWindow::quietMode = !grabFile.isEmpty();
+
+    MainWindow w;
+    if(MainWindow::quietMode) {
+        w.setAttribute(Qt::WA_DontShowOnScreen);
+        w.resize(grabWidth, grabHeight);
+    }
+    w.show();
+    if(!projectFile.isEmpty()) {
+        qDebug("starting FVD++ with project %s", qPrintable(projectFile));
+        w.loadProject(projectFile);
+    }
+
+    if(MainWindow::quietMode) {
+        extern glViewWidget* glView;
+        if(grabShadows >= 0) w.mOptions->shadowQuality = grabShadows;
+        for(trackHandler* t : w.getTrackList()) {
+            if(!grabStyle.isEmpty()) t->trackData->customStyle = grabStyle;
+            if(!grabClearance.isEmpty()) t->trackData->clearanceStyle = grabClearance;
+            if(!grabStyle.isEmpty() || !grabClearance.isEmpty()) {
+                t->mMesh->buildMeshes(0);
+                t->trackData->hasChanged = true;
+            }
+        }
+        const QStringList c = grabCamera.split(',');
+        if(c.size() == 6) {
+            glView->setCamera(glm::vec3(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()),
+                              glm::vec3(c[3].toFloat(), c[4].toFloat(), c[5].toFloat()));
+        } else {
+            glView->frameAllTracks();
+        }
+        QTimer::singleShot(1500, [grabFile]() {
+            const QImage image = glView->grabFramebuffer();
+            const bool ok = !image.isNull() && image.save(grabFile);
+            fprintf(stderr, ok ? "saved %s\n" : "could not save %s\n", qPrintable(grabFile));
+            QCoreApplication::exit(ok ? 0 : 1);
+        });
     }
 
 

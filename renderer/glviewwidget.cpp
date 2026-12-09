@@ -121,6 +121,15 @@ glViewWidget::glViewWidget(QWidget *parent) : QRhiWidget(parent)
     initialized = false;
     ready = false;
     lightDir = glm::normalize(glm::vec3(0, -1, 0));
+    sunMatrix = glm::mat4(1.f);
+    sunParams = glm::vec4(0.f);
+    sunBias = 0.f;
+    m_sunTex = nullptr;
+    m_sunDs = nullptr;
+    m_sunRt = nullptr;
+    m_sunRp = nullptr;
+    m_sunReady = false;
+    m_srbStyleShadowLayout = nullptr;
 
     m_rhi = nullptr;
     m_ubuf = nullptr;
@@ -221,10 +230,10 @@ void glViewWidget::createResources()
     qDebug("Device: %s", info.deviceName.constData());
     qDebug("Samples: %d", sampleCount());
 
-    const char* vertexNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
-                                           "style", "style" };
-    const char* fragmentNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
-                                             "track", "normals" };
+    const char* vertexNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "sunDepth",
+                                           "style", "style", "style", "style" };
+    const char* fragmentNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "sunDepth",
+                                             "track", "normals", "sunDepth", "simpleSM" };
     for(int i = 0; i < ProgCount; ++i)
     {
         m_vs[i] = bakeShader(QString(":/shaders/%1.vert").arg(vertexNames[i]), QShader::VertexStage);
@@ -254,10 +263,26 @@ void glViewWidget::createResources()
     m_srbSky = m_rhi->newShaderResourceBindings();
     m_srbOcclusion = m_rhi->newShaderResourceBindings();
     m_srbStyleLayout = m_rhi->newShaderResourceBindings();
+    m_srbStyleShadowLayout = m_rhi->newShaderResourceBindings();
 
     // Stands in for a track's spline buffer when building the style layout.
     m_styleDummyBuf = m_rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, sizeof(stylesample_t));
     m_styleDummyBuf->create();
+
+    // Sun shadow map. It covers all tracks (updateSunMatrix), so it is large.
+    const int sunSize = qMin(4096, m_rhi->resourceLimit(QRhi::TextureSizeMax));
+    const QRhiTexture::Format sunFormat = m_rhi->isTextureFormatSupported(QRhiTexture::R32F) ? QRhiTexture::R32F : QRhiTexture::R16F;
+    m_sunTex = m_rhi->newTexture(sunFormat, QSize(sunSize, sunSize), 1, QRhiTexture::RenderTarget);
+    m_sunTex->create();
+    m_sunDs = m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, QSize(sunSize, sunSize), 1);
+    m_sunDs->create();
+    QRhiTextureRenderTargetDescription sunDesc{ QRhiColorAttachment(m_sunTex) };
+    sunDesc.setDepthStencilBuffer(m_sunDs);
+    m_sunRt = m_rhi->newTextureRenderTarget(sunDesc);
+    m_sunRp = m_sunRt->newCompatibleRenderPassDescriptor();
+    m_sunRt->setRenderPassDescriptor(m_sunRp);
+    m_sunRt->create();
+    m_sunReady = false;
 }
 
 void glViewWidget::createStaticMeshes(QRhiResourceUpdateBatch *u)
@@ -472,7 +497,7 @@ void glViewWidget::rebuildShaderResourceBindings()
         ubo,
         QRhiShaderResourceBinding::sampledTexture(1, frag, m_metalTexture, m_linearMirror),
         QRhiShaderResourceBinding::sampledTexture(2, frag, m_skyTexture, m_cubeSampler),
-        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_sunTex, m_nearestClamp),
         QRhiShaderResourceBinding::sampledTexture(4, frag, m_occlusionTex, m_nearestClamp)
     });
     m_srbTrack->create();
@@ -497,41 +522,53 @@ void glViewWidget::rebuildShaderResourceBindings()
     });
     m_srbOcclusion->create();
 
-    const QVector<QRhiShaderResourceBinding> layoutBindings = styleBindings(m_styleDummyBuf);
+    const QVector<QRhiShaderResourceBinding> layoutBindings = styleBindings(m_styleDummyBuf, false);
     m_srbStyleLayout->setBindings(layoutBindings.cbegin(), layoutBindings.cend());
     m_srbStyleLayout->create();
+    const QVector<QRhiShaderResourceBinding> shadowLayoutBindings = styleBindings(m_styleDummyBuf, true);
+    m_srbStyleShadowLayout->setBindings(shadowLayoutBindings.cbegin(), shadowLayoutBindings.cend());
+    m_srbStyleShadowLayout->create();
     ++m_srbGeneration;  // per-track style bindings reference the textures above
 }
 
-QVector<QRhiShaderResourceBinding> glViewWidget::styleBindings(QRhiBuffer *spline) const
+// The shadow passes render into m_sunTex and m_shadowTex, so their style
+// bindings must not reference those textures.
+QVector<QRhiShaderResourceBinding> glViewWidget::styleBindings(QRhiBuffer *spline, bool shadowPass) const
 {
     const QRhiShaderResourceBinding::StageFlags stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
     const QRhiShaderResourceBinding::StageFlags frag = QRhiShaderResourceBinding::FragmentStage;
+    const QRhiShaderResourceBinding ubo = QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, stages, m_ubuf, sizeof(SceneUniforms));
+    const QRhiShaderResourceBinding samples = QRhiShaderResourceBinding::bufferLoad(5, QRhiShaderResourceBinding::VertexStage, spline);
+    if(shadowPass)
+    {
+        return { ubo, samples };
+    }
     return {
-        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, stages, m_ubuf, sizeof(SceneUniforms)),
+        ubo,
         QRhiShaderResourceBinding::sampledTexture(1, frag, m_metalTexture, m_linearMirror),
         QRhiShaderResourceBinding::sampledTexture(2, frag, m_skyTexture, m_cubeSampler),
-        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_sunTex, m_nearestClamp),
         QRhiShaderResourceBinding::sampledTexture(4, frag, m_occlusionTex, m_nearestClamp),
-        QRhiShaderResourceBinding::bufferLoad(5, QRhiShaderResourceBinding::VertexStage, spline)
+        samples
     };
 }
 
-QRhiShaderResourceBindings *glViewWidget::styleSrbFor(trackMesh *mesh)
+QRhiShaderResourceBindings *glViewWidget::styleSrbFor(trackMesh *mesh, bool shadowPass)
 {
     QRhiBuffer *spline = mesh->gpu[trackMesh::StyleSpline];
     if(!spline) return nullptr;
-    if(!mesh->styleSrb || mesh->styleSrbBuffer != spline || mesh->styleSrbGeneration != m_srbGeneration)
+    const int i = shadowPass ? 1 : 0;
+    if(!mesh->styleSrb[i] || mesh->styleSrbBuffer[i] != spline || mesh->styleSrbGeneration[i] != m_srbGeneration)
     {
-        if(mesh->styleSrb) mesh->styleSrb->deleteLater();
-        mesh->styleSrb = m_rhi->newShaderResourceBindings();
-        const QVector<QRhiShaderResourceBinding> bindings = styleBindings(spline);
-        mesh->styleSrb->setBindings(bindings.cbegin(), bindings.cend());
-        mesh->styleSrb->create();
-        mesh->styleSrbBuffer = spline;
-        mesh->styleSrbGeneration = m_srbGeneration;
+        if(mesh->styleSrb[i]) mesh->styleSrb[i]->deleteLater();
+        mesh->styleSrb[i] = m_rhi->newShaderResourceBindings();
+        const QVector<QRhiShaderResourceBinding> bindings = styleBindings(spline, shadowPass);
+        mesh->styleSrb[i]->setBindings(bindings.cbegin(), bindings.cend());
+        mesh->styleSrb[i]->create();
+        mesh->styleSrbBuffer[i] = spline;
+        mesh->styleSrbGeneration[i] = m_srbGeneration;
     }
-    return mesh->styleSrb;
+    return mesh->styleSrb[i];
 }
 
 void glViewWidget::releaseAll()
@@ -542,7 +579,9 @@ void glViewWidget::releaseAll()
     m_pipelines.clear();
 
     QRhiResource* resources[] = {
-        m_srbPlain, m_srbTrack, m_srbFloor, m_srbSky, m_srbOcclusion, m_srbStyleLayout, m_styleDummyBuf,
+        m_srbPlain, m_srbTrack, m_srbFloor, m_srbSky, m_srbOcclusion, m_srbStyleLayout, m_srbStyleShadowLayout,
+        m_styleDummyBuf,
+        m_sunRt, m_sunRp, m_sunTex, m_sunDs,
         m_shadowRt, m_shadowRp, m_shadowTex, m_shadowDs,
         m_normalRt, m_normalRp, m_normalTex, m_normalDs,
         m_occlusionRt, m_occlusionRp, m_occlusionTex,
@@ -559,8 +598,13 @@ void glViewWidget::releaseAll()
     m_styleModelBufs.clear();
     m_transparentList.clear();
 
-    m_srbPlain = m_srbTrack = m_srbFloor = m_srbSky = m_srbOcclusion = m_srbStyleLayout = nullptr;
+    m_srbPlain = m_srbTrack = m_srbFloor = m_srbSky = m_srbOcclusion = m_srbStyleLayout = m_srbStyleShadowLayout = nullptr;
     m_styleDummyBuf = nullptr;
+    m_sunRt = nullptr;
+    m_sunRp = nullptr;
+    m_sunTex = nullptr;
+    m_sunDs = nullptr;
+    m_sunReady = false;
     m_shadowRt = m_normalRt = m_occlusionRt = nullptr;
     m_shadowRp = m_normalRp = m_occlusionRp = nullptr;
     m_shadowTex = m_normalTex = m_occlusionTex = nullptr;
@@ -591,6 +635,8 @@ QRhiShaderResourceBindings *glViewWidget::srbFor(Program prog)
     case ProgOcclusion: return m_srbOcclusion;
     case ProgStyle:
     case ProgStyleNormals: return m_srbStyleLayout;
+    case ProgStyleSun:
+    case ProgStyleGround: return m_srbStyleShadowLayout;
     default: return m_srbPlain;
     }
 }
@@ -613,7 +659,6 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
     switch(format)
     {
     case FmtTrack: stride = sizeof(tracknode_t); break;
-    case FmtNode:  stride = sizeof(meshnode_t); break;
     case FmtFloor: stride = 6*sizeof(float); break;
     case FmtQuad:  stride = 3*sizeof(float); break;
     case FmtStyle: stride = sizeof(StyleVertex); break;
@@ -672,9 +717,12 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
         ps->setRenderPassDescriptor(m_occlusionRp);
         hasDepthBuffer = false;
         break;
+    case TargetSun:
+        ps->setRenderPassDescriptor(m_sunRp);
+        break;
     }
 
-    const bool depthTest = hasDepthBuffer && (state == StateDefault || state == StateStencilVolume || state == StateTransparent);
+    const bool depthTest = hasDepthBuffer && (state == StateDefault || state == StateTransparent);
     ps->setDepthTest(depthTest);
     ps->setDepthWrite(depthTest && state == StateDefault);
     ps->setDepthOp(QRhiGraphicsPipeline::Less);
@@ -689,42 +737,6 @@ QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline:
         blend.srcAlpha = QRhiGraphicsPipeline::SrcAlpha;
         blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         ps->setTargetBlends({ blend });
-    }
-
-    if(state == StateStencilVolume || state == StateStencilMask)
-    {
-        QRhiGraphicsPipeline::StencilOpState front;
-        QRhiGraphicsPipeline::StencilOpState back;
-        if(state == StateStencilVolume)
-        {
-            // z-fail shadow volumes: count back faces up and front faces down
-            front.failOp = QRhiGraphicsPipeline::Keep;
-            front.depthFailOp = QRhiGraphicsPipeline::DecrementAndWrap;
-            front.passOp = QRhiGraphicsPipeline::Keep;
-            front.compareOp = QRhiGraphicsPipeline::Always;
-            back.failOp = QRhiGraphicsPipeline::Keep;
-            back.depthFailOp = QRhiGraphicsPipeline::IncrementAndWrap;
-            back.passOp = QRhiGraphicsPipeline::Keep;
-            back.compareOp = QRhiGraphicsPipeline::Always;
-
-            QRhiGraphicsPipeline::TargetBlend noColor;
-            noColor.colorWrite = QRhiGraphicsPipeline::ColorMask();
-            ps->setTargetBlends({ noColor });
-        }
-        else
-        {
-            // fill everything outside the shadow volumes (stencil == 0)
-            front.failOp = QRhiGraphicsPipeline::Keep;
-            front.depthFailOp = QRhiGraphicsPipeline::Keep;
-            front.passOp = QRhiGraphicsPipeline::Keep;
-            front.compareOp = QRhiGraphicsPipeline::Equal;
-            back = front;
-        }
-        ps->setStencilTest(true);
-        ps->setStencilFront(front);
-        ps->setStencilBack(back);
-        ps->setStencilReadMask(0xFF);
-        ps->setStencilWriteMask(0xFF);
     }
 
     if(!ps->create())
@@ -781,10 +793,8 @@ void glViewWidget::uploadMesh(trackMesh *mesh, QRhiResourceUpdateBatch *u)
     upload(trackMesh::CrosstieVertices, QRhiBuffer::VertexBuffer, mesh->crossties.constData(), mesh->crossties.size()*sizeof(tracknode_t));
     upload(trackMesh::SupportVertices, QRhiBuffer::VertexBuffer, mesh->rendersupports.constData(), mesh->rendersupports.size()*sizeof(tracknode_t));
     upload(trackMesh::HeartlineVertices, QRhiBuffer::VertexBuffer, heartline.constData(), heartline.size()*sizeof(tracknode_t));
-    upload(trackMesh::RailShadowVertices, QRhiBuffer::VertexBuffer, mesh->railshadows.constData(), mesh->railshadows.size()*sizeof(meshnode_t));
-    upload(trackMesh::RailShadowIndices, QRhiBuffer::IndexBuffer, mesh->shadowIndices.constData(), mesh->shadowIndices.size()*sizeof(int));
-    upload(trackMesh::SupportShadowVertices, QRhiBuffer::VertexBuffer, mesh->supportshadows.constData(), mesh->supportshadows.size()*sizeof(meshnode_t));
-    upload(trackMesh::CrosstieShadowVertices, QRhiBuffer::VertexBuffer, mesh->crosstieshadows.constData(), mesh->crosstieshadows.size()*sizeof(meshnode_t));
+    // mesh->railshadows etc. (the old shadow volumes) are no longer drawn: the
+    // sun shadow map works for any geometry, custom styles included.
     upload(trackMesh::StyleSpline, QRhiBuffer::StorageBuffer, mesh->styleSpline.constData(), mesh->styleSpline.size()*sizeof(stylesample_t));
     upload(trackMesh::StyleInstances, QRhiBuffer::VertexBuffer, mesh->styleInstances.constData(), mesh->styleInstances.size()*sizeof(float));
     uploadStyleModels(mesh, u);
@@ -845,11 +855,14 @@ SceneUniforms glViewWidget::baseUniforms() const
     s.cornerTR = glm::vec4(0.f);
     s.cornerBL = glm::vec4(0.f);
     s.cornerBR = glm::vec4(0.f);
-    s.params = glm::vec4(floorOpacity, 0.f, 1.f/viewPortWidth, 1.f/viewPortHeight);
+    s.params = glm::vec4(floorOpacity, sunBias, 1.f/viewPortWidth, 1.f/viewPortHeight);
     s.flags = glm::ivec4(curTrackShader, drawBorder, gloParent->mOptions->drawGrid ? 1 : 0, 0);
     s.styleShape = glm::vec4(1.f, 1.f, 0.f, 0.f);
     s.styleParams = glm::vec4(0.f);
     s.styleColor = glm::vec4(0.f, 0.f, 0.f, 1.f);
+    s.sunMatrix = sunMatrix;
+    s.sunParams = sunParams;
+    s.sunParams.x = 0.f;
     return s;
 }
 
@@ -893,6 +906,7 @@ void glViewWidget::addDraw(DrawList &list, QRhiGraphicsPipeline *ps, Program pro
     cmd.instanceOffset = 0;
     cmd.instanceCount = 1;
     cmd.styleMesh = nullptr;
+    cmd.styleShadowPass = false;
     list.append(cmd);
 }
 
@@ -998,7 +1012,39 @@ void glViewWidget::prepareStyle(DrawList &list, trackHandler *_track, const Scen
     }
 }
 
-void glViewWidget::prepareSimpleSM(DrawList &list, trackHandler *_track)
+// Custom style meshes in one of the shadow passes: ProgStyleGround flattens
+// them onto the floor, ProgStyleSun renders their depth into the sun map.
+// See-through clearance envelopes cast no shadow.
+void glViewWidget::prepareStyleShadow(DrawList &list, trackHandler *_track, const SceneUniforms &base, Program prog, Target target)
+{
+    trackMesh* mesh = _track->mMesh;
+    if(mesh->styleDraws.isEmpty() || !mesh->gpu[trackMesh::StyleSpline] || !mesh->gpu[trackMesh::StyleInstances]) return;
+
+    QRhiGraphicsPipeline *ps = pipeline(prog, QRhiGraphicsPipeline::Triangles, FmtStyle, target,
+                                        target == TargetShadow ? StateNoDepth : StateDefault);
+    for(const styledraw_t &draw : mesh->styleDraws)
+    {
+        if(draw.transparent) continue;
+        QRhiBuffer *vbuf = m_styleModelBufs.value(draw.model);
+        if(!vbuf) continue;
+
+        SceneUniforms s = base;
+        s.styleShape = draw.shape;
+        s.styleParams = glm::vec4(draw.minZ, _track->trackData->fHeart, mesh->styleLength, draw.smooth ? 1.f : 0.f);
+        s.sunParams.x = prog == ProgStyleSun ? 1.f : 2.f;
+
+        addDraw(list, ps, prog, allocUniforms(s), vbuf, quint32(draw.model->vertices.size()));
+        DrawCmd &cmd = list.last();
+        cmd.instanceBuf = mesh->gpu[trackMesh::StyleInstances];
+        cmd.instanceOffset = quint32(draw.firstInstance*sizeof(float));
+        cmd.instanceCount = quint32(draw.instanceCount);
+        cmd.styleMesh = mesh;
+        cmd.styleShadowPass = true;
+    }
+}
+
+// Floor shadow: whatever is drawn of the track, flattened onto the floor.
+void glViewWidget::prepareGroundShadow(DrawList &list, trackHandler *_track)
 {
     trackMesh* mesh = _track->mMesh;
     track* myTrack = _track->trackData;
@@ -1009,7 +1055,11 @@ void glViewWidget::prepareSimpleSM(DrawList &list, trackHandler *_track)
 
     if(myTrack->drawHeartline != 2)
     {
-        addTrackGeometry(list, mesh, ProgSimpleSM, TargetShadow, StateNoDepth, offset, offset);
+        if(myTrack->lSections.size() != 0)
+        {
+            prepareStyleShadow(list, _track, s, ProgStyleGround, TargetShadow);
+        }
+        addTrackGeometry(list, mesh, ProgSimpleSM, TargetShadow, StateNoDepth, offset, offset, !mesh->replacesRails());
     }
     else
     {
@@ -1018,52 +1068,79 @@ void glViewWidget::prepareSimpleSM(DrawList &list, trackHandler *_track)
     }
 }
 
-void glViewWidget::prepareShadowVolumes(DrawList &list)
+// Sun shadow map: depth of everything that can shadow other track parts.
+void glViewWidget::prepareSunShadow(DrawList &list, trackHandler *_track)
 {
-    QList<trackHandler*> trackList = gloParent->getTrackList();
+    trackMesh* mesh = _track->mMesh;
+    track* myTrack = _track->trackData;
+    if(mesh->isWireframe || myTrack->drawHeartline == 2 || myTrack->lSections.size() == 0) return;
 
-    /* RENDER MESHES */
     SceneUniforms s = baseUniforms();
-    addDraw(list, pipeline(ProgShadowVolume, QRhiGraphicsPipeline::TriangleStrip, FmtFloor, TargetShadow),
-            ProgShadowVolume, allocUniforms(s), m_floorVbuf, FLOOR_VERTICES);
+    s.anchorBase = anchorFor(myTrack);
+    const quint32 offset = allocUniforms(s);
+    addTrackGeometry(list, mesh, ProgSunDepth, TargetSun, StateDefault, offset, offset, !mesh->replacesRails());
+    prepareStyleShadow(list, _track, s, ProgStyleSun, TargetSun);
+}
 
-    for(int i = 0; i < trackList.size(); ++i)
+// Fits the sun shadow map around every track that is drawn. Returns false
+// when there is nothing to cast track shadows.
+bool glViewWidget::updateSunMatrix()
+{
+    glm::vec3 lo(1e30f), hi(-1e30f);
+    bool any = false;
+    for(trackHandler* handler : gloParent->getTrackList())
     {
-        track* myTrack = trackList[i]->trackData;
-        if(myTrack->drawTrack && myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
+        track* t = handler->trackData;
+        if(!t->drawTrack || handler->mMesh->isWireframe || t->drawHeartline == 2 || t->lSections.isEmpty()) continue;
+        const glm::mat4 anchor = anchorFor(t);
+        const int count = t->getNumPoints();
+        const int step = std::max(1, count/2000);
+        for(int i = 0; i <= count; i += step)
         {
-            s.anchorBase = anchorFor(myTrack);
-            const quint32 offset = allocUniforms(s);
-            addTrackGeometry(list, trackList[i]->mMesh, ProgShadowVolume, TargetShadow, StateDefault, offset, offset);
+            mnode* node = t->getPoint(std::min(i, count));
+            if(!node) continue;
+            const glm::vec3 p = glm::vec3(anchor * glm::vec4(node->vPos, 1.f));
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+            any = true;
         }
     }
+    if(!any) return false;
 
-    /* RENDER SHADOW VOLUMES NOW */
-    QRhiGraphicsPipeline *volume = pipeline(ProgShadowVolume, QRhiGraphicsPipeline::Triangles, FmtNode,
-                                            TargetShadow, StateStencilVolume);
-    for(int i = 0; i < trackList.size(); ++i)
+    // Room for track styles around the heartline, and supports down to the floor.
+    const float margin = 8.f;
+    lo -= glm::vec3(margin);
+    hi += glm::vec3(margin);
+    lo.y = std::min(lo.y, -2.f);
+
+    // Light space: looking along lightDir, the box corners give the extent.
+    const glm::vec3 center = 0.5f*(lo + hi);
+    const glm::vec3 up = fabs(lightDir.y) > 0.9f ? glm::vec3(0.f, 0.f, -1.f) : glm::vec3(0.f, 1.f, 0.f);
+    const glm::mat4 view = glm::lookAt(center - lightDir, center, up);
+    glm::vec3 vlo(1e30f), vhi(-1e30f);
+    for(int i = 0; i < 8; ++i)
     {
-        track* myTrack = trackList[i]->trackData;
-        if(myTrack->drawTrack && myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
-        {
-            trackMesh* mesh = trackList[i]->mMesh;
-            s.anchorBase = anchorFor(myTrack);
-            const quint32 offset = allocUniforms(s);
-            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::RailShadowVertices],
-                    mesh->shadowIndices.size(), mesh->gpu[trackMesh::RailShadowIndices]);
-            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::SupportShadowVertices], mesh->supportshadows.size());
-            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::CrosstieShadowVertices], mesh->crosstieshadows.size());
-        }
+        const glm::vec3 corner((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z);
+        const glm::vec3 v = glm::vec3(view * glm::vec4(corner, 1.f));
+        vlo = glm::min(vlo, v);
+        vhi = glm::max(vhi, v);
     }
+    // Square texels.
+    const float extent = std::max(vhi.x - vlo.x, vhi.y - vlo.y);
+    const glm::vec2 mid = 0.5f*(glm::vec2(vlo) + glm::vec2(vhi));
+    const float nearPlane = -vhi.z - 1.f;
+    const float farPlane = -vlo.z + 1.f;
+    const glm::mat4 projection = glm::ortho(mid.x - 0.5f*extent, mid.x + 0.5f*extent,
+                                            mid.y - 0.5f*extent, mid.y + 0.5f*extent, nearPlane, farPlane);
+    sunMatrix = clipSpaceCorr * projection * view;
 
-    /* RENDER MASK */
-    SceneUniforms mask = baseUniforms();
-    mask.projectionMatrix = glm::mat4(1.f);
-    mask.modelMatrix = glm::mat4(1.f);
-    mask.anchorBase = glm::mat4(1.f);
-    mask.params.y = 1.f;
-    addDraw(list, pipeline(ProgShadowVolume, QRhiGraphicsPipeline::TriangleStrip, FmtQuad, TargetShadow, StateStencilMask),
-            ProgShadowVolume, allocUniforms(mask), m_quadVbuf, QUAD_VERTICES);
+    const float size = float(m_sunTex->pixelSize().width());
+    const float texel = extent/size;
+    sunParams = glm::vec4(0.f, 1.f, 1.f/size, texel);
+    // Depth is 0..1 over the light range; keep a couple of centimeters plus a
+    // fraction of a texel between a surface and its own shadow.
+    sunBias = (0.03f + 0.5f*texel)/(farPlane - nearPlane);
+    return true;
 }
 
 void glViewWidget::prepareOcclusion(DrawList &normalList, DrawList &occlusionList)
@@ -1112,7 +1189,7 @@ void glViewWidget::recordPass(QRhiCommandBuffer *cb, QRhiRenderTarget *rt, const
             bound = d.pipeline;
         }
         const QRhiCommandBuffer::DynamicOffset dynamicOffset(0, d.uniformOffset);
-        QRhiShaderResourceBindings *srb = d.styleMesh ? styleSrbFor(d.styleMesh) : d.srb;
+        QRhiShaderResourceBindings *srb = d.styleMesh ? styleSrbFor(d.styleMesh, d.styleShadowPass) : d.srb;
         if(!srb) continue;
         cb->setShaderResources(srb, 1, &dynamicOffset);
         const QRhiCommandBuffer::VertexInput vertexInput(d.vbuf, 0);
@@ -1175,25 +1252,27 @@ void glViewWidget::render(QRhiCommandBuffer *cb)
     // is collected first and uploaded once before the first pass.
     m_uniformData.clear();
     m_transparentList.clear();
-    DrawList shadowList, normalList, occlusionList, mainList;
+    DrawList sunList, shadowList, normalList, occlusionList, mainList;
 
-    if(shadowMode > 0)
+    // Shadow quality: low = floor shadows, medium = track parts also shadow
+    // each other, high = plus ambient occlusion. The sun matrix goes into
+    // every draw's uniforms, so it is set before anything is prepared.
+    const bool trackShadows = shadowMode > 0 && updateSunMatrix();
+    sunParams.y = trackShadows ? 1.f : 0.f;
+    if(!trackShadows) sunBias = 0.f;
+
+    for(int i = 0; i < trackList.size(); ++i)
     {
-        prepareShadowVolumes(shadowList);
+        if(!trackList[i]->trackData->drawTrack) continue;
+        prepareGroundShadow(shadowList, trackList[i]);
+        if(trackShadows)
+        {
+            prepareSunShadow(sunList, trackList[i]);
+        }
     }
     if(shadowMode > 1)
     {
         prepareOcclusion(normalList, occlusionList);
-    }
-    for(int i = 0; i < trackList.size(); ++i)
-    {
-        if(trackList[i]->trackData->drawTrack)
-        {
-            if(shadowMode == 0 || trackList[i]->mMesh->isWireframe || trackList[i]->trackData->drawHeartline == 2)
-            {
-                prepareSimpleSM(shadowList, trackList[i]);
-            }
-        }
     }
     for(int i = 0; i < trackList.size(); ++i)
     {
@@ -1215,9 +1294,15 @@ void glViewWidget::render(QRhiCommandBuffer *cb)
     }
     u->updateDynamicBuffer(m_ubuf, 0, uniformBytes, m_uniformData.constData());
 
-    // simple shadows (mode 0) start lit, shadow volumes start in shadow
-    const QColor shadowClear = shadowMode == 0 ? QColor(255, 255, 255) : QColor(0, 0, 0);
-    recordPass(cb, m_shadowRt, shadowClear, shadowList, u);
+    // The sun map is cleared to the far plane (lit). track.frag binds it in
+    // every mode, so it is cleared once even when it is not used.
+    if(trackShadows || !m_sunReady)
+    {
+        recordPass(cb, m_sunRt, QColor::fromRgbF(1.f, 1.f, 1.f, 1.f), sunList, u);
+        u = nullptr;
+        m_sunReady = true;
+    }
+    recordPass(cb, m_shadowRt, QColor(255, 255, 255), shadowList, u);
     if(shadowMode > 1)
     {
         recordPass(cb, m_normalRt, QColor::fromRgbF(0.f, 0.f, 0.f, 1.f), normalList, nullptr);
@@ -1422,6 +1507,37 @@ void glViewWidget::wheelEvent(QWheelEvent *event)
 /* ---------------------------------------------------------------------------
  *  Camera
  * ------------------------------------------------------------------------ */
+
+void glViewWidget::setCamera(const glm::vec3 &pos, const glm::vec3 &target)
+{
+    povMode = false;
+    freeFlyPos = pos;
+    freeFlyDir = glm::normalize(target - pos);
+    freeFlySide = glm::normalize(glm::cross(freeFlyDir, glm::vec3(0.f, 1.f, 0.f)));
+}
+
+void glViewWidget::frameAllTracks()
+{
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    bool any = false;
+    for(trackHandler* handler : gloParent->getTrackList())
+    {
+        track* t = handler->trackData;
+        const glm::mat4 anchor = anchorFor(t);
+        const int count = t->getNumPoints();
+        const int step = std::max(1, count/400);
+        for(int i = 0; i <= count; i += step)
+        {
+            const glm::vec3 p = glm::vec3(anchor * glm::vec4(t->getPoint(i)->vPos, 1.f));
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+            any = true;
+        }
+    }
+    if(!any) return;
+    const glm::vec3 center = 0.5f*(lo + hi);
+    const float extent = std::max(10.f, glm::length(hi - lo));    setCamera(center + glm::vec3(0.45f, 0.35f, 0.55f)*extent, center);
+}
 
 void glViewWidget::moveCamera()
 {

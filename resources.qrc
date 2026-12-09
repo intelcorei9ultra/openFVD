@@ -14,8 +14,8 @@
         <file>shaders/normals.vert</file>
         <file>shaders/occlusion.frag</file>
         <file>shaders/occlusion.vert</file>
-        <file>shaders/shadowVolume.frag</file>
-        <file>shaders/shadowVolume.vert</file>
+        <file>shaders/sunDepth.frag</file>
+        <file>shaders/sunDepth.vert</file>
         <file>shaders/simpleSM.frag</file>
         <file>shaders/simpleSM.vert</file>
         <file>shaders/sky.frag</file>

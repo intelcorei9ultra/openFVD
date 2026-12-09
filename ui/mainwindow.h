@@ -118,6 +118,9 @@ public:
 
     bool undoChanges;
 
+    // Set by main() for --grab runs: no window, no autosave, no recovery prompt.
+    static bool quietMode;
+
 signals:
     void emitMessage(QString msg, int msec = 5000);
 
