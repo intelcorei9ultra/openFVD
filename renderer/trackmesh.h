@@ -40,6 +40,32 @@ typedef struct meshnode_s{
     int node;
 } meshnode_t;
 
+// One sample of the track every STYLE_SAMPLE_STEP meters, read by the custom
+// style vertex shader (std430 storage buffer, see shaders/style.vert).
+#define STYLE_SAMPLE_STEP (0.1f)
+typedef struct stylesample_s{
+    glm::vec4 pos;      // xyz: track center, w: velocity
+    glm::vec4 lat;      // xyz: lateral, w: selection state
+    glm::vec4 norm;     // xyz: normal, w: roll speed
+    glm::vec4 dir;      // xyz: direction, w: flexion
+    glm::vec4 forces;   // x: normal force, y: lateral force
+} stylesample_t;
+
+class StyleModel;
+
+// One instanced draw of a custom style: a mesh repeated along the track.
+typedef struct styledraw_s{
+    const StyleModel* model;
+    int firstInstance;
+    int instanceCount;
+    glm::vec4 shape;    // xy: scale, zw: lateral/normal offset
+    float minZ;
+    bool smooth;
+    glm::vec3 color;
+    bool useColor;
+    bool transparent;   // clearance envelope
+} styledraw_t;
+
 typedef struct pipeoption_s{
     int edges;
     glm::vec2 radius;
@@ -101,9 +127,38 @@ public:
     QList<int> posList;
     QList<int> secList;
 
-    GLuint TrackBuffer[7], TrackObject[5], TrackIndices[5];
-    GLuint HeartBuffer[5], HeartObject[5], HeartIndices[5];
-    GLuint ShadowBuffer[1], ShadowObject[1];
+    // GPU copies of the vectors above. glViewWidget creates and uploads them
+    // on the next frame after gpuDirty is set.
+    enum GpuBuffer {
+        RailVertices,
+        RailIndices,
+        CrosstieVertices,
+        SupportVertices,
+        HeartlineVertices,
+        RailShadowVertices,
+        RailShadowIndices,
+        SupportShadowVertices,
+        CrosstieShadowVertices,
+        StyleSpline,
+        StyleInstances,
+        GpuBufferCount
+    };
+    QRhiBuffer* gpu[GpuBufferCount];
+    bool gpuDirty;
+    void releaseGpuBuffers();
+    static void releaseAllGpuBuffers();
+
+    // Custom track style (trackData->customStyle, drawn instead of the rails and
+    // crossties) and clearance envelope. Rebuilt with the rest of the mesh.
+    void buildStyle();
+    bool replacesRails() const { for(const styledraw_t &d : styleDraws) if(!d.transparent) return true; return false; }
+    QVector<stylesample_t> styleSpline;
+    QVector<float> styleInstances;      // start distance of every instance
+    QVector<styledraw_t> styleDraws;
+    float styleLength;
+    QRhiShaderResourceBindings* styleSrb;
+    QRhiBuffer* styleSrbBuffer;         // spline buffer styleSrb was made for
+    quint32 styleSrbGeneration;
 
     track* trackData;
 

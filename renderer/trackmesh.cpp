@@ -20,25 +20,32 @@
 #include "mainwindow.h"
 #include "optionsmenu.h"
 #include "mnode.h"
+#include "trackstyle.h"
+#include <cmath>
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
+
+static QSet<trackMesh*>& allMeshes()
+{
+    static QSet<trackMesh*> meshes;
+    return meshes;
+}
 
 trackMesh::trackMesh(track* parent)
 {
     isInit = false;
 
-    if(!glView->legacyMode)
+    for(int i = 0; i < GpuBufferCount; ++i)
     {
-        glGenVertexArrays(5, TrackObject);
-        glGenBuffers(7, TrackBuffer);
-        glGenBuffers(5, TrackIndices);
-        glGenVertexArrays(5, HeartObject);
-        glGenBuffers(5, HeartBuffer);
-        glGenBuffers(5, HeartIndices);
-        glGenVertexArrays(1, ShadowObject);
-        glGenBuffers(1, ShadowBuffer);
+        gpu[i] = NULL;
     }
+    gpuDirty = true;
+    allMeshes().insert(this);
+    styleLength = 0.f;
+    styleSrb = NULL;
+    styleSrbBuffer = NULL;
+    styleSrbGeneration = 0;
 
     trackVertexSize = 0;
     numRails = 0;
@@ -50,32 +57,35 @@ trackMesh::trackMesh(track* parent)
 }
 
 void trackMesh::init() {
-    if(!glView->legacyMode)
-    {
-        glGenVertexArrays(5, TrackObject);
-        glGenBuffers(7, TrackBuffer);
-        glGenBuffers(5, TrackIndices);
-        glGenVertexArrays(5, HeartObject);
-        glGenBuffers(5, HeartBuffer);
-        glGenBuffers(5, HeartIndices);
-        glGenVertexArrays(1, ShadowObject);
-        glGenBuffers(1, ShadowBuffer);
-    }
-
     isInit = true;
     buildMeshes(0);
 }
 
 trackMesh::~trackMesh()
 {
-    if(!glView->legacyMode)
+    allMeshes().remove(this);
+    releaseGpuBuffers();
+}
+
+void trackMesh::releaseGpuBuffers()
+{
+    for(int i = 0; i < GpuBufferCount; ++i)
     {
-        glDeleteVertexArrays(5, TrackObject);
-        glDeleteVertexArrays(5, HeartObject);
-        glDeleteBuffers(7, TrackBuffer);
-        glDeleteBuffers(5, HeartBuffer);
-        glDeleteBuffers(5, TrackIndices);
-        glDeleteBuffers(5, HeartIndices);
+        if(gpu[i]) gpu[i]->deleteLater();
+        gpu[i] = NULL;
+    }
+    if(styleSrb) styleSrb->deleteLater();
+    styleSrb = NULL;
+    styleSrbBuffer = NULL;
+    gpuDirty = true;
+}
+
+// Called by glViewWidget before its QRhi goes away.
+void trackMesh::releaseAllGpuBuffers()
+{
+    for(trackMesh* mesh : allMeshes())
+    {
+        mesh->releaseGpuBuffers();
     }
 }
 
@@ -1131,8 +1141,6 @@ int trackMesh::createShadowBox(QVector<meshnode_t> &list, glm::vec3 P1l, glm::ve
 
 void trackMesh::buildMeshes(int fromNode)
 {
-    if(glView->legacyMode) return;
-
     //rails.clear();
     //crossties.clear();
     rendersupports.clear();
@@ -2555,8 +2563,134 @@ void trackMesh::buildMeshes(int fromNode)
         }
     }
     createIndices();
+    buildStyle();
     updateVertexArrays();
     return;
+}
+
+void trackMesh::buildStyle()
+{
+    styleSpline.clear();
+    styleInstances.clear();
+    styleDraws.clear();
+    styleLength = 0.f;
+
+    const bool useStyle = !trackData->customStyle.isEmpty() && !isWireframe;
+    if((!useStyle && trackData->clearanceStyle.isEmpty()) || trackData->lSections.isEmpty()) return;
+
+    static QHash<QString, TrackStyle> parsed;
+    auto styleFor = [](const QString &path) -> const TrackStyle* {
+        if(path.isEmpty()) return NULL;
+        if(!parsed.contains(path))
+        {
+            TrackStyle loaded;
+            if(!loaded.load(path))
+            {
+                qWarning("Could not load track style %s", qPrintable(path));
+            }
+            parsed.insert(path, loaded);
+        }
+        const TrackStyle &style = parsed[path];
+        return style.path.isEmpty() ? NULL : &style;
+    };
+
+    // Every node of the track in order, with its section for the selection state.
+    struct NodeRef { mnode* node; section* sec; int index; };
+    QVector<NodeRef> nodes;
+    for(int s = 0; s < trackData->lSections.size(); ++s)
+    {
+        section* sec = trackData->lSections[s];
+        for(int i = (s == 0 ? 0 : 1); i < sec->lNodes.size(); ++i)
+        {
+            nodes.append({ &sec->lNodes[i], sec, i });
+        }
+    }
+    if(nodes.size() < 2) return;
+
+    const float length = nodes.last().node->fTotalLength;
+    const float heart = trackData->fHeart;
+    const bool isCurrent = trackData == gloParent->curTrack();
+    auto selection = [&](const NodeRef &ref) {
+        if(!isCurrent || ref.sec != trackData->activeSection) return 0.f;
+        return ref.sec->isInFunction(ref.index, gloParent->selectedFunc) ? 2.f : 1.f;
+    };
+
+    // Sample the track at a fixed step so the shader can index by distance.
+    // One extra sample past the end keeps the shader's i0+1 lookup in range.
+    const int sampleCount = int(std::floor(length/STYLE_SAMPLE_STEP)) + 2;
+    styleSpline.reserve(sampleCount);
+    int cursor = 0;
+    for(int k = 0; k < sampleCount; ++k)
+    {
+        const float d = std::min(k*STYLE_SAMPLE_STEP, length);
+        while(cursor < nodes.size()-2 && nodes[cursor+1].node->fTotalLength <= d) ++cursor;
+        const NodeRef &r0 = nodes[cursor];
+        const NodeRef &r1 = nodes[cursor+1];
+        mnode* n0 = r0.node;
+        mnode* n1 = r1.node;
+        const float d0 = n0->fTotalLength, d1 = n1->fTotalLength;
+        const float t = d1 > d0 ? glm::clamp((d-d0)/(d1-d0), 0.f, 1.f) : 0.f;
+
+        const glm::vec3 norm = glm::normalize(glm::mix(n0->vNorm, n1->vNorm, t));
+        const glm::vec3 lat = glm::normalize(glm::mix(n0->vLatHeart(heart), n1->vLatHeart(heart), t));
+        const glm::vec3 dir = glm::normalize(glm::mix(n0->vDirHeart(heart), n1->vDirHeart(heart), t));
+        const glm::vec3 pos = glm::mix(n0->vPos, n1->vPos, t) + heart*norm;
+        const NodeRef &near = t < 0.5f ? r0 : r1;
+        mnode* n = near.node;
+
+        stylesample_t sample;
+        sample.pos = glm::vec4(pos, n->fVel);
+        sample.lat = glm::vec4(lat, selection(near));
+        sample.norm = glm::vec4(norm, std::fabs(n->fRollSpeed + n->fSmoothSpeed));
+        sample.dir = glm::vec4(dir, std::fabs(n->fFlexion()));
+        sample.forces = glm::vec4(n->forceNormal + n->smoothNormal, std::fabs(n->forceLateral + n->smoothLateral), 0.f, 0.f);
+        styleSpline.append(sample);
+    }
+    styleLength = length;
+
+    const int quality = gloParent->mOptions->meshQuality;
+    const TrackStyle* styles[2] = { useStyle ? styleFor(trackData->customStyle) : NULL, styleFor(trackData->clearanceStyle) };
+    for(int which = 0; which < 2; ++which)
+    {
+    if(!styles[which]) continue;
+    const TrackStyle &style = *styles[which];
+    const bool transparent = which == 1;
+    for(const TrackStyle::Extrusion &e : style.extrusions)
+    {
+        styledraw_t draw;
+        draw.model = TrackStyle::primitive(e.shape, quality);
+        draw.firstInstance = styleInstances.size();
+        for(float d = 0.f; d < length; d += 1.f) styleInstances.append(d);
+        draw.instanceCount = styleInstances.size() - draw.firstInstance;
+        const float sy = e.shape == TrackStyle::Box ? e.size.y : e.size.x;
+        draw.shape = glm::vec4(0.5f*e.size.x, 0.5f*sy, e.offset.x, e.offset.y);
+        draw.minZ = 0.f;
+        draw.smooth = true;
+        draw.color = glm::vec3(0.6f);
+        draw.useColor = false;
+        draw.transparent = transparent;
+        if(draw.model && draw.instanceCount) styleDraws.append(draw);
+    }
+    for(const TrackStyle::Asset &a : style.assets)
+    {
+        styledraw_t draw;
+        draw.model = TrackStyle::model(a.file);
+        if(!draw.model) continue;
+        const float start = std::max(0.f, a.startDist);
+        const float end = a.endDist < 0.f ? length : std::min(length, a.endDist);
+        draw.firstInstance = styleInstances.size();
+        for(float d = start; d <= end; d += a.interval) styleInstances.append(d);
+        draw.instanceCount = styleInstances.size() - draw.firstInstance;
+        draw.shape = glm::vec4(1.f, 1.f, 0.f, 0.f);
+        draw.minZ = draw.model->minZ;
+        draw.smooth = a.smoothAlongSpline;
+        draw.color = a.color;
+        // 0.6/0.7 grey is the "no color" default of openFVeiD styles: follow the track coloring
+        draw.useColor = glm::distance(a.color, glm::vec3(0.6f)) > 0.02f && glm::distance(a.color, glm::vec3(0.7f)) > 0.02f;
+        draw.transparent = transparent;
+        if(draw.instanceCount) styleDraws.append(draw);
+    }
+    }
 }
 
 void trackMesh::build3ds(const int _sec, QVector<float> *_vertices, QVector<unsigned int> *_indices, QVector<unsigned int> *_borders)
@@ -3408,121 +3542,14 @@ void trackMesh::recolorTrack()
 
         crossties[i].selected = (trackData == gloParent->curTrack() && curSection == trackData->activeSection) ? (curSection->isInFunction(node, gloParent->selectedFunc) ? 2.f : 1.f) : 0.f;
     }
+    if(!trackData->customStyle.isEmpty() || !trackData->clearanceStyle.isEmpty()) buildStyle();
     updateVertexArrays();
 }
 
 void trackMesh::updateVertexArrays()
 {
-    if(!glView->legacyMode)
-    {
-    glBindVertexArray(TrackObject[0]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[0]);  // Spine
-    glBufferData(GL_ARRAY_BUFFER, rails.size()*sizeof(tracknode_t), rails.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[0]);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, pipeIndices.size()*sizeof(int), pipeIndices.data(), GL_STATIC_DRAW);
-
-
-    glBindVertexArray(TrackObject[3]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[3]);  // Crossties
-    glBufferData(GL_ARRAY_BUFFER, crossties.size()*sizeof(tracknode_t), crossties.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-
-    glBindVertexArray(TrackObject[4]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, TrackBuffer[6]);  // Supports
-    glBufferData(GL_ARRAY_BUFFER, rendersupports.size()*sizeof(tracknode_t), rendersupports.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), 0);
-    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(3*sizeof(float)));
-    glVertexAttribPointer(8, 2, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(6*sizeof(float)));
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(8*sizeof(float)));
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(9*sizeof(float)));
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(10*sizeof(float)));
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(11*sizeof(float)));
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(12*sizeof(float)));
-    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, 15*sizeof(float), (void*)(13*sizeof(float)));
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-    glEnableVertexAttribArray(4);
-    glEnableVertexAttribArray(5);
-    glEnableVertexAttribArray(6);
-    glEnableVertexAttribArray(7);
-    glEnableVertexAttribArray(8);
-
-
-    glBindVertexArray(HeartObject[0]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[0]);  // Heartline
-    glBufferData(GL_ARRAY_BUFFER, heartline.size()*sizeof(meshnode_t), heartline.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(HeartObject[1]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[1]);  // Rail Shadows
-    glBufferData(GL_ARRAY_BUFFER, railshadows.size()*sizeof(meshnode_t), railshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[1]);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, shadowIndices.size()*sizeof(int), shadowIndices.data(), GL_STATIC_DRAW);
-
-    glBindVertexArray(HeartObject[3]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[3]);  // Shadow Supports
-    glBufferData(GL_ARRAY_BUFFER, supportshadows.size()*sizeof(meshnode_t), supportshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(HeartObject[4]);
-
-    glBindBuffer(GL_ARRAY_BUFFER, HeartBuffer[4]);  // Shadow Crossties
-    glBufferData(GL_ARRAY_BUFFER, crosstieshadows.size()*sizeof(meshnode_t), crosstieshadows.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(0);
-    }
+    // uploaded by glViewWidget on the next frame
+    gpuDirty = true;
 }
 
 void trackMesh::createIndices()
@@ -3665,15 +3692,4 @@ void trackMesh::createIndices()
     }
 
     updateVertexArrays();
-    /*if(!glView->legacyMode)
-    {
-        glBindVertexArray(TrackObject[0]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[0]);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, pipeIndices.size()*sizeof(int), pipeIndices.data(), GL_STATIC_DRAW);
-
-        glBindVertexArray(HeartObject[1]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, TrackIndices[1]);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, shadowIndices.size()*sizeof(int), shadowIndices.data(), GL_STATIC_DRAW);
-        glBindVertexArray(0);
-    }*/
 }

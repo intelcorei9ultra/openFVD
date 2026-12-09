@@ -44,8 +44,8 @@ graphHandler::graphHandler(QTreeWidgetItem* _treeItem, enum graphType _type, tra
     QColor backColor(color[0]);
     backColor.setAlpha(backColor.alpha()/4);
 
-    treeItem->setBackgroundColor(0, backColor);
-    treeItem->setBackgroundColor(1, backColor);
+    treeItem->setBackground(0, backColor);
+    treeItem->setBackground(1, backColor);
 }
 
 void graphHandler::fillGraphList(QCPAxis* xAxis, bool _argument, bool _orientation, bool _drawExterns)
@@ -380,7 +380,7 @@ void graphHandler::fillActiveGraphList(QCPAxis *xAxis, bool _argument, bool _dra
                     maxArg= curTrack->activeSection->getMaxArgument() < curFunc->maxArgument ? curTrack->activeSection->getMaxArgument() : curFunc->maxArgument;
                 }
                 if(maxArg < curFunc->minArgument) {
-                    curGraph->setProperty("p", qVariantFromValue((void*)curFunc));
+                    curGraph->setProperty("p", QVariant::fromValue((void*)curFunc));
                     curGraph->setData(x, y);
                     curGraph->setSelectable(true);
                     return;
@@ -401,7 +401,7 @@ void graphHandler::fillActiveGraphList(QCPAxis *xAxis, bool _argument, bool _dra
             x.append(curFunc->maxArgument);
             y.append(0.);
         }
-        curGraph->setProperty("p", qVariantFromValue((void*)curFunc));
+        curGraph->setProperty("p", QVariant::fromValue((void*)curFunc));
         curGraph->setData(x, y);
         curGraph->setSelectable(true);
     }

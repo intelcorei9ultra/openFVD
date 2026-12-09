@@ -109,6 +109,8 @@ public:
 
     int smoothedUntil;
     enum trackStyle style;
+    QString customStyle;    // path of a .fvdtrack file; overrides style when set
+    QString clearanceStyle; // .fvdtrack clearance envelope drawn around the track
     glm::vec2 povPos;
 };
 

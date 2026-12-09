@@ -23,6 +23,8 @@
 #include <QColor>
 
 class QColorDialog;
+class QComboBox;
+class QLabel;
 class trackHandler;
 
 namespace Ui {
@@ -69,8 +71,16 @@ private slots:
 
     void on_buttonBox_rejected();
 
+    void onCoasterBox_activated(int index);
+
 private:
+    void selectStyle(QComboBox* box, const QString& path, int fallback);
+
     QColorDialog* colorPicker;
+    QComboBox* coasterBox;
+    QLabel* gaugeLabel;
+    QComboBox* clearanceBox;
+    int builtinStyles;
     Ui::TrackProperties *ui;
 };
 

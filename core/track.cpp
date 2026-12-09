@@ -1017,6 +1017,19 @@ QString track::saveTrack(fstream& file, trackWidget* _widget)
         smoothList[i]->saveSmooth(file);
     }
 
+    // Optional custom track style and clearance envelope. Only written when
+    // used, so other files stay readable by older FVD++ versions.
+    auto writeStyle = [&file](const char* tag, const QString &path) {
+        if(path.isEmpty()) return;
+        file << tag;
+        const QByteArray bytes = path.toUtf8();
+        int length = int(bytes.size());
+        writeBytes(&file, (const char*)&length, sizeof(int));
+        file << bytes.toStdString();
+    };
+    writeStyle("STY", customStyle);
+    writeStyle("CLR", clearanceStyle);
+
     file << "EOT";
 
     return QString("Save Successful");
@@ -1126,7 +1139,16 @@ QString track::loadTrack(fstream& file, trackWidget* _widget)
         smoothList[i]->loadSmooth(file);
     }
 
+    customStyle.clear();
+    clearanceStyle.clear();
     temp = readString(&file, 3);
+    while(temp == "STY" || temp == "CLR")
+    {
+        int length = readInt(&file);
+        const QString path = QString::fromUtf8(readString(&file, length).c_str());
+        (temp == "STY" ? customStyle : clearanceStyle) = path;
+        temp = readString(&file, 3);
+    }
     if(temp == "EOT")
     {
         updateTrack(0, 0);

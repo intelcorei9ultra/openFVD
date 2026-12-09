@@ -48,6 +48,7 @@ public:
     void redrawGraphs(bool otherArgument = false);
     bool changeSelection(subfunc* _sel);
     void keyPressEvent(QKeyEvent* event);
+    void applyPlotTheme();
 
     trackHandler* selTrack;
     subfunc* selFunc;
@@ -65,6 +66,9 @@ public slots:
 
     void on_plotter_customContextMenuRequested(const QPoint &pos);
     void setBezPoints();
+
+protected:
+    void changeEvent(QEvent* event) override;
 
 private:
     Ui::graphWidget *ui;

@@ -19,870 +19,1240 @@
 #include "glviewwidget.h"
 
 #include "mainwindow.h"
-#include <QtGui/QMouseEvent>
-#include <QGLContext>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QWheelEvent>
+#include <QFile>
+#include <rhi/qshaderbaker.h>
 #include "optionsmenu.h"
 #include "graphwidget.h"
 #include "trackmesh.h"
-#include "myshader.h"
-#include "mytexture.h"
-#include "myframebuffer.h"
+#include "trackstyle.h"
 
-#include "osx/common.h"
-#include <string>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 
 
 #define FFAR (4000.f)
 #define FNEAR (0.1f)
-#define FOV (90)
 
-#define DFAR (4000.)
-#define DNEAR (0.1)
-
-#define SHADOWMAP_SIZE (2048)
-#define SHADOWMAP_RANGE (280.f)
-
-#define SUPERSAMPLES 1
-#define UNDERSAMPLES 1
-
-#define OCULUS_SCALE (0.68f)
-
-#ifdef USE_OVR
-using namespace OVR;
-#endif
+#define FLOOR_VERTICES (31)
+#define QUAD_VERTICES (4)
+#define SUPPORT_VERTICES (61)
 
 extern MainWindow* gloParent;
 
-glViewWidget::glViewWidget(QWidget *parent) : QGLWidget(parent) {
-	QGLFormat format = QGLFormat::defaultFormat();
-	format.setSampleBuffers(true);
-	format.setOverlay(false);
-	setFormat(format);
-	setMouseTracking(true);
-	setAttribute(Qt::WA_OpaquePaintEvent,true);
+namespace {
 
-	simpleShadowFb = NULL;
-	shadowVolumeFb = NULL;
-	normalMapFb = NULL;
-	occlusionFb = NULL;
-	preDistortionFb = NULL;
-	floorOpacity = 0.8;
-    initialized = 0;
+QShader bakeShader(const QString &path, QShader::Stage stage)
+{
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly))
+    {
+        qCritical() << "Could not open shader" << path;
+        return QShader();
+    }
+    QShaderBaker baker;
+    baker.setGeneratedShaderVariants({ QShader::StandardShader });
+    baker.setGeneratedShaders({ QShaderBaker::GeneratedShader(QShader::SpirvShader, QShaderVersion(100)) });
+    baker.setSourceString(file.readAll(), stage, path);
+    QShader shader = baker.bake();
+    if(!shader.isValid())
+    {
+        qCritical() << "Shader compile error:" << path;
+        qCritical() << baker.errorMessage();
+    }
+    return shader;
+}
+
+// QGLWidget::convertToGLFormat() flipped images vertically. Keep that row
+// order so textures are sampled exactly as before.
+QImage toTextureImage(const QImage &image)
+{
+    return image.convertToFormat(QImage::Format_RGBA8888).mirrored(false, true);
+}
+
+glm::vec4 colorToVec(const QColor &color)
+{
+    return glm::vec4(color.red()/255.f, color.green()/255.f, color.blue()/255.f, 1.f);
+}
+
+} // namespace
+
+glViewWidget::glViewWidget(QWidget *parent) : QRhiWidget(parent)
+{
+    setApi(QRhiWidget::Api::Vulkan);
+    setSampleCount(4);
+    setMouseTracking(true);
+
+    curTrackShader = 0;
+    povMode = false;
+    povNode = NULL;
+    paintMode = true;
+    moveMode = false;
+    povPos = 0;
+    cameraMov = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
+    mSec = 0.0;
+    hasChanged = false;
+    cameraPos = glm::vec3(0.0f, 10.0f, 20.0f);
+
+    freeFlyPos = glm::vec3(0.0f, 10.0f, 20.0f);
+    freeFlyDir = glm::vec3(0.0f, 0.0f, -1.0f);
+    freeFlySide = glm::vec3(1.0f, 0.0f, 0.0f);
+    cameraDir = glm::vec3(0.0f, 0.0f, -1.0f);
+    cameraJump = 0;
+    cameraBoost = 1.0f;
+    clearColor = QColor(80, 140, 160);
+
+    ProjectionModelMatrix = glm::mat4(1.f);
+    ModelMatrix = glm::mat4(1.f);
+    ProjectionMatrix = glm::mat4(1.f);
+    clipSpaceCorr = glm::mat4(1.f);
+
+    drawBorder = 0;
+    viewPortWidth = 1;
+    viewPortHeight = 1;
+    renderTime = 0.f;
+    fov = 90.f;
+    shadowMode = 0;
+    floorOpacity = 0.8f;
+    initialized = false;
+    ready = false;
+    lightDir = glm::normalize(glm::vec3(0, -1, 0));
+
+    m_rhi = nullptr;
+    m_ubuf = nullptr;
+    m_uniformSlotSize = 0;
+    m_floorVbuf = nullptr;
+    m_quadVbuf = nullptr;
+    m_rasterTexture = nullptr;
+    m_floorTexture = nullptr;
+    m_metalTexture = nullptr;
+    m_skyTexture = nullptr;
+    m_nearestClamp = nullptr;
+    m_linearRepeat = nullptr;
+    m_linearMirror = nullptr;
+    m_cubeSampler = nullptr;
+    m_shadowTex = nullptr;
+    m_shadowDs = nullptr;
+    m_shadowRt = nullptr;
+    m_shadowRp = nullptr;
+    m_normalTex = nullptr;
+    m_normalDs = nullptr;
+    m_normalRt = nullptr;
+    m_normalRp = nullptr;
+    m_occlusionTex = nullptr;
+    m_occlusionRt = nullptr;
+    m_occlusionRp = nullptr;
+    m_srbPlain = nullptr;
+    m_srbTrack = nullptr;
+    m_srbFloor = nullptr;
+    m_srbSky = nullptr;
+    m_srbOcclusion = nullptr;
+    m_srbStyleLayout = nullptr;
+    m_styleDummyBuf = nullptr;
+    m_srbGeneration = 1;
 }
 
 glViewWidget::~glViewWidget()
 {
-	if(!legacyMode)
-	{
-		delete skyShader;
-		delete floorShader;
-		delete trackShader;
-		delete simpleSMShader;
-		delete shadowVolumeShader;
-
-		delete rasterTexture;
-		delete metalTexture;
-		delete floorTexture;
-		delete skyTexture;
-
-		delete simpleShadowFb;
-		delete shadowVolumeFb;
-	}
-#ifdef USE_OVR
-	if(riftMode)
-	{
-		OVR::System::Destroy();
-		delete sensFusion;
-		delete sensor;
-	}
-#endif
+    releaseAll();
 }
 
-void glViewWidget::drawFloor()
+/* ---------------------------------------------------------------------------
+ *  Resource setup
+ * ------------------------------------------------------------------------ */
+
+void glViewWidget::initialize(QRhiCommandBuffer *cb)
 {
-	floorShader->bind();
+    if(m_rhi != rhi())
+    {
+        releaseAll();
+        m_rhi = rhi();
+    }
+    if(!m_rhi) return;
 
-	floorShader->useUniform("projectionMatrix", &ProjectionMatrix);
-	floorShader->useUniform("modelMatrix", &ModelMatrix);
-	floorShader->useUniform("eyePos", &cameraPos);
-	floorShader->useUniform("rasterTex", rasterTexture->getId());
-	floorShader->useUniform("floorTex", floorTexture->getId());
-
-	if(shadowMode == 0) floorShader->useUniform("shadowTex", simpleShadowFb->getTexture());
-	else if(shadowMode > 0)  floorShader->useUniform("shadowTex", shadowVolumeFb->getTexture());
-
-	floorShader->useUniform("border", (GLuint)drawBorder);
-	floorShader->useUniform("grid", (GLuint) gloParent->mOptions->drawGrid);
-	floorShader->useUniform("opacity", floorOpacity);
-	glBindVertexArray(floorMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 31);
-}
-
-void glViewWidget::drawSky()
-{
-	skyShader->bind();
-	glm::mat4 inverse = glm::inverse(ProjectionModelMatrix);
-
-	glm::vec4 topLeft = inverse * glm::vec4(-1, 1, 1, 1);
-	topLeft /= topLeft.w;
-	topLeft = -glm::vec4(glm::normalize(glm::vec3(topLeft)-cameraPos) ,0);
-
-	glm::vec4 topRight = inverse * glm::vec4(1, 1, 1, 1);
-	topRight /= topRight.w;
-	topRight = -glm::vec4(glm::normalize(glm::vec3(topRight)-cameraPos) ,0);
-
-	glm::vec4 bottomLeft = inverse * glm::vec4(-1, -1, 1, 1);
-	bottomLeft /= bottomLeft.w;
-	bottomLeft = -glm::vec4(glm::normalize(glm::vec3(bottomLeft)-cameraPos) ,0);
-
-	glm::vec4 bottomRight = inverse * glm::vec4(1, -1, 1, 1);
-	bottomRight /= bottomRight.w;
-	bottomRight = -glm::vec4(glm::normalize(glm::vec3(bottomRight)-cameraPos) ,0);
-
-	skyShader->useUniform("TL", topLeft.x, topLeft.y, topLeft.z);
-	skyShader->useUniform("TR", topRight.x, topRight.y, topRight.z);
-	skyShader->useUniform("BL", bottomLeft.x, bottomLeft.y, bottomLeft.z);
-	skyShader->useUniform("BR", bottomRight.x, bottomRight.y, bottomRight.z);
-	skyShader->useUniform("skyTex", skyTexture->getId());
-	glBindVertexArray(skyMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-}
-
-void glViewWidget::drawTrack(trackHandler *_track, bool toNormalMap)
-{
-	myShader* shader;
-	if(toNormalMap)
-	{
-		shader = normalMapShader;
-		glDisable(GL_BLEND);
-		normalMapFb->bind();
-	}
-	else
-	{
-		shader = trackShader;
-	}
-
-    if(!_track->mMesh->isInit) {
-        _track->mMesh->init();
+    if(!initialized)
+    {
+        QRhiResourceUpdateBatch *u = m_rhi->nextResourceUpdateBatch();
+        createResources();
+        createStaticMeshes(u);
+        createTextures(u);
+        cb->resourceUpdate(u);
+        initialized = true;
     }
 
-	trackMesh* mesh = _track->mMesh;
-	track* myTrack = _track->trackData;
+    const QSize size = renderTarget()->pixelSize();
+    if(size.isEmpty())
+    {
+        ready = false;
+        return;
+    }
+    viewPortWidth = qMax(1, size.width());
+    viewPortHeight = qMax(1, size.height());
+    if(size != m_offscreenSize)
+    {
+        resizeOffscreenTargets(size);
+    }
 
-	glm::mat4 anchorBase = glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-
-	shader->bind();
-	shader->useUniform("projectionMatrix", &ProjectionMatrix);
-	shader->useUniform("modelMatrix", &ModelMatrix);
-	shader->useUniform("anchorBase", &anchorBase);
-	shader->useUniform("eyePos", &cameraPos);
-	shader->useUniform("colorMode", (GLuint)curTrackShader);
-
-	shader->useUniform("metalTex", metalTexture->getId());
-	shader->useUniform("skyTex", skyTexture->getId());
-	shader->useUniform("occlusionTex", occlusionFb->getTexture());
-
-	if(shadowMode == 0) shader->useUniform("shadowTex", simpleShadowFb->getTexture());
-	else if(shadowMode > 0)  shader->useUniform("shadowTex", shadowVolumeFb->getTexture());
-
-	QColor* tempColor = _track->trackColors;
-	shader->useUniform("defaultColor", tempColor[0].red()/255.f, tempColor[0].green()/255.f, tempColor[0].blue()/255.f);
-	shader->useUniform("sectionColor", tempColor[1].red()/255.f, tempColor[1].green()/255.f, tempColor[1].blue()/255.f);
-	shader->useUniform("transitionColor", tempColor[2].red()/255.f, tempColor[2].green()/255.f, tempColor[2].blue()/255.f);
-
-	shader->useUniform("lightDir", &lightDir);
-
-	if(myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
-	{
-		glBindVertexArray(mesh->TrackObject[0]);
-		for(int i = 0; i < mesh->pipeBorders.size()-1; ++i)
-		{
-			//glDrawArrays(GL_TRIANGLE_STRIP, i*mesh->trackVertexSize, mesh->trackVertexSize);
-			if(mesh->isWireframe)
-			{
-				glDrawElements(GL_LINE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-			}
-			else
-			{
-				glDrawElements(GL_TRIANGLE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-			}
-			//glDrawArrays(GL_POINTS, i*mesh->trackVertexSize, mesh->trackVertexSize);
-		}
-		glBindVertexArray(mesh->TrackObject[3]);
-		if(mesh->isWireframe)
-		{
-			glDrawArrays(GL_LINES, 0, mesh->crossties.size());
-		}
-		else
-		{
-			glDrawArrays(GL_TRIANGLES, 0, mesh->crossties.size());
-		}
-		//glDrawArrays(GL_POINTS, 0, mesh->crossties.size());
-
-
-		glBindVertexArray(mesh->TrackObject[4]);
-		if(mesh->isWireframe)
-		{
-			shader->useUniform("defaultColor", 0.6f, 0.2f, 0.2f);
-			glDrawArrays(GL_LINES, 0, mesh->rendersupports.size());
-		}
-		else
-		{
-			shader->useUniform("defaultColor", 0.6f, 0.6f, 0.6f);
-			for(int i = 0; i < mesh->supportsSize; ++i)
-			{
-				glDrawArrays(GL_TRIANGLE_STRIP, i*61, 61);
-			}
-			//glDrawArrays(GL_POINTS, i*61, 61);
-		}
-	}
-
-	shader->useUniform("defaultColor", 0.9f, 0.9f, 0.4f);
-	if(myTrack->drawHeartline != 1)
-	{
-		glBindVertexArray(mesh->HeartObject[0]);
-		glDrawArrays(GL_LINE_STRIP, 0, mesh->heartline.size());
-	}
-
-	if(toNormalMap)
-	{
-		normalMapFb->unbind();
-		glEnable(GL_BLEND);
-	}
+    bool shadersValid = true;
+    for(int i = 0; i < ProgCount; ++i)
+    {
+        shadersValid = shadersValid && m_vs[i].isValid() && m_fs[i].isValid();
+    }
+    ready = shadersValid;
 }
 
-void glViewWidget::drawSimpleSM(trackHandler *_track)
+void glViewWidget::releaseResources()
 {
-	trackMesh* mesh = _track->mMesh;
-	track* myTrack = _track->trackData;
-
-	glm::mat4 anchorBase = glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-
-	if(shadowMode == 0) simpleShadowFb->bind();
-	else
-	{
-		glDisable(GL_DEPTH_TEST);
-		shadowVolumeFb->bind();
-	}
-
-	simpleSMShader->bind();
-	simpleSMShader->useUniform("projectionMatrix", &ProjectionMatrix);
-	simpleSMShader->useUniform("modelMatrix", &ModelMatrix);
-	simpleSMShader->useUniform("anchorBase", &anchorBase);
-
-	simpleSMShader->useUniform("lightDir", &lightDir);
-
-	if(myTrack->drawHeartline != 2)
-	{
-		glBindVertexArray(mesh->TrackObject[0]);
-		for(int i = 0; i < mesh->pipeBorders.size()-1; ++i)
-		{
-			if(mesh->isWireframe)
-			{
-				glDrawElements(GL_LINE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-			}
-			else
-			{
-				glDrawElements(GL_TRIANGLE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-			}
-		}
-		glBindVertexArray(mesh->TrackObject[3]);
-		if(mesh->isWireframe)
-		{
-			glDrawArrays(GL_LINES, 0, mesh->crossties.size());
-		}
-		else
-		{
-			glDrawArrays(GL_TRIANGLES, 0, mesh->crossties.size());
-		}
-
-
-		glBindVertexArray(mesh->TrackObject[4]);
-		if(mesh->isWireframe)
-		{
-			glDrawArrays(GL_LINES, 0, mesh->rendersupports.size());
-		}
-		else
-		{
-			for(int i = 0; i < mesh->supportsSize; ++i)
-			{
-				glDrawArrays(GL_TRIANGLE_STRIP, i*61, 61);
-			}
-		}
-	}
-
-	if(myTrack->drawHeartline == 2)
-	{
-		glBindVertexArray(mesh->HeartObject[0]);
-		glDrawArrays(GL_LINE_STRIP, 0, mesh->heartline.size());
-	}
-
-	if(shadowMode == 0) simpleShadowFb->unbind();
-	else
-	{
-		glEnable(GL_DEPTH_TEST);
-		shadowVolumeFb->unbind();
-	}
-	glClearColor(0, 0, 0, 1);
+    releaseAll();
 }
 
-void glViewWidget::drawShadowVolumes()
+void glViewWidget::createResources()
 {
-	QList<trackHandler*> trackList = gloParent->getTrackList();
-	shadowVolumeFb->bind();
+    clipSpaceCorr = glm::make_mat4(m_rhi->clipSpaceCorrMatrix().constData());
 
+    const QRhiDriverInfo info = m_rhi->driverInfo();
+    rendererString = QString("%1 (%2)").arg(QString::fromUtf8(info.deviceName), QString::fromLatin1(m_rhi->backendName()));
+    qDebug("found graphics device:");
+    qDebug("Backend: %s", m_rhi->backendName());
+    qDebug("Device: %s", info.deviceName.constData());
+    qDebug("Samples: %d", sampleCount());
 
-	shadowVolumeShader->bind();
-	glm::mat4 anchorBase = glm::translate(glm::vec3(0, 0, 0));
+    const char* vertexNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
+                                           "style", "style" };
+    const char* fragmentNames[ProgCount] = { "track", "floor", "sky", "normals", "occlusion", "simpleSM", "shadowVolume",
+                                             "track", "normals" };
+    for(int i = 0; i < ProgCount; ++i)
+    {
+        m_vs[i] = bakeShader(QString(":/shaders/%1.vert").arg(vertexNames[i]), QShader::VertexStage);
+        m_fs[i] = bakeShader(QString(":/shaders/%1.frag").arg(fragmentNames[i]), QShader::FragmentStage);
+    }
 
-	shadowVolumeShader->useUniform("projectionMatrix", &ProjectionMatrix);
-	shadowVolumeShader->useUniform("modelMatrix", &ModelMatrix);
-	shadowVolumeShader->useUniform("anchorBase", &anchorBase);
-	shadowVolumeShader->useUniform("uFill", 0.f);
+    m_uniformSlotSize = m_rhi->ubufAligned(sizeof(SceneUniforms));
+    m_ubuf = m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 256 * m_uniformSlotSize);
+    m_ubuf->create();
 
-	/* RENDER MESHES */
+    m_nearestClamp = m_rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
+    m_nearestClamp->create();
+    m_linearRepeat = m_rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+                                       QRhiSampler::Repeat, QRhiSampler::Repeat);
+    m_linearRepeat->create();
+    m_linearMirror = m_rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+                                       QRhiSampler::Mirror, QRhiSampler::Mirror);
+    m_linearMirror->create();
+    m_cubeSampler = m_rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+                                      QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
+    m_cubeSampler->create();
 
-	glBindVertexArray(floorMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 31);
-	for(int i = 0; i < trackList.size(); ++i)
-	{
-		if(trackList[i]->trackData->drawTrack)
-		{
-            if(!trackList[i]->mMesh->isInit) {
-                trackList[i]->mMesh->init();
-            }
+    m_srbPlain = m_rhi->newShaderResourceBindings();
+    m_srbTrack = m_rhi->newShaderResourceBindings();
+    m_srbFloor = m_rhi->newShaderResourceBindings();
+    m_srbSky = m_rhi->newShaderResourceBindings();
+    m_srbOcclusion = m_rhi->newShaderResourceBindings();
+    m_srbStyleLayout = m_rhi->newShaderResourceBindings();
 
-			trackMesh* mesh = trackList[i]->mMesh;
-			track* myTrack = trackList[i]->trackData;
-			anchorBase = glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-			shadowVolumeShader->useUniform("anchorBase", &anchorBase);
-			if(myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
-			{
-				glBindVertexArray(mesh->TrackObject[0]);
-				for(int i = 0; i < mesh->pipeBorders.size()-1; ++i)
-				{
-					if(mesh->isWireframe)
-					{
-						glDrawElements(GL_LINE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-					}
-					else
-					{
-						glDrawElements(GL_TRIANGLE_STRIP, mesh->pipeBorders[i+1]-mesh->pipeBorders[i], GL_UNSIGNED_INT, (GLvoid*)(sizeof(GLuint)*mesh->pipeBorders[i]));
-					}
-				}
-				glBindVertexArray(mesh->TrackObject[3]);
-				if(mesh->isWireframe)
-				{
-					glDrawArrays(GL_LINES, 0, mesh->crossties.size());
-				}
-				else
-				{
-					glDrawArrays(GL_TRIANGLES, 0, mesh->crossties.size());
-				}
-
-
-				glBindVertexArray(mesh->TrackObject[4]);
-				if(mesh->isWireframe)
-				{
-					glDrawArrays(GL_LINES, 0, mesh->rendersupports.size());
-				}
-				else
-				{
-					for(int i = 0; i < mesh->supportsSize; ++i)
-					{
-						glDrawArrays(GL_TRIANGLE_STRIP, i*61, 61);
-					}
-				}
-			}
-		}
-	}
-
-	/* RENDER SHADOW VOLUMES NOW */
-
-	glColorMask(false, false, false, false);
-	glDepthMask(false);
-	glEnable(GL_STENCIL_TEST);
-	glStencilFunc(GL_ALWAYS, 0x00, 0xff);
-	glStencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
-	glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_DECR_WRAP, GL_KEEP);
-
-	for(int i = 0; i < trackList.size(); ++i)
-	{
-		if(trackList[i]->trackData->drawTrack && trackList[i]->trackData->drawHeartline != 2 && trackList[i]->trackData->lSections.size()!=0)
-		{
-			trackMesh* mesh = trackList[i]->mMesh;
-			track* myTrack = trackList[i]->trackData;
-			anchorBase = glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-			shadowVolumeShader->useUniform("anchorBase", &anchorBase);
-			glBindVertexArray(mesh->HeartObject[1]);
-			glDrawElements(GL_TRIANGLES, mesh->shadowIndices.size(), GL_UNSIGNED_INT, (GLvoid*)0);
-			glBindVertexArray(mesh->HeartObject[3]);
-			glDrawArrays(GL_TRIANGLES, 0, mesh->supportshadows.size());
-			glBindVertexArray(mesh->HeartObject[4]);
-			glDrawArrays(GL_TRIANGLES, 0, mesh->crosstieshadows.size());
-		}
-	}
-
-	glColorMask(true, true, true, true);
-	glDepthMask(true);
-	glEnable(GL_STENCIL_TEST);
-
-	glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_KEEP);
-	glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_KEEP);
-	glStencilFunc(GL_EQUAL, 0x0, 0xFF);
-
-	/* RENDER MASK */
-
-	glDisable(GL_DEPTH_TEST);
-
-	anchorBase = glm::translate(glm::vec3(0, 0, 0));
-
-	shadowVolumeShader->useUniform("uFill", 1.f);
-	shadowVolumeShader->useUniform("projectionMatrix", &anchorBase);
-	shadowVolumeShader->useUniform("modelMatrix", &anchorBase);
-	shadowVolumeShader->useUniform("anchorBase", &anchorBase);
-	glBindVertexArray(skyMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-	glEnable(GL_DEPTH_TEST);
-	glDisable(GL_STENCIL_TEST);
-
-	shadowVolumeFb->unbind();
+    // Stands in for a track's spline buffer when building the style layout.
+    m_styleDummyBuf = m_rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, sizeof(stylesample_t));
+    m_styleDummyBuf->create();
 }
 
-void glViewWidget::drawOcclusion()
+void glViewWidget::createStaticMeshes(QRhiResourceUpdateBatch *u)
 {
-	QList<trackHandler*> trackList = gloParent->getTrackList();
-	for(int i = 0; i < trackList.size(); ++i)
-	{
-		if(trackList[i]->trackData->drawTrack)
+    const float a = 8000.f;
+    const float b = 200.f;
+
+    // uploadStaticBuffer() copies the data, so locals are fine here
+    const float floor[FLOOR_VERTICES*6] = {
+                         -a, 0.f, +a, 0.f, 0.5f, 0.f,
+                         -a, 0.f, +b, 0.f, 0.5f, 0.f,
+                         -b, 0.f, +a, 0.f, 0.5f, 0.f,
+                         -b, 0.f, +b, 0.f, 0.5f, 0.f,
+                         +b, 0.f, +a, 0.f, 0.5f, 0.f,
+                         +b, 0.f, +b, 0.f, 0.5f, 0.f,
+                         +a, 0.f, +a, 0.f, 0.5f, 0.f,
+                         +a, 0.f, +b, 0.f, 0.5f, 0.f,
+                         +a, 0.f, +b, 0.f, 0.5f, 0.f,
+                         +b, 0.f, +b, 0.f, 0.5f, 0.f,
+
+                         +a, 0.f, -b, 0.f, 0.5f, 0.f,
+                         +b, 0.f, -b, 0.f, 0.5f, 0.f,
+                         +a, 0.f, -a, 0.f, 0.5f, 0.f,
+                         +b, 0.f, -a, 0.f, 0.5f, 0.f,
+                         +b, 0.f, -b, 0.f, 0.5f, 0.f,
+
+                         -b, 0.f, -a, 0.f, 0.5f, 0.f,
+                         -b, 0.f, -b, 0.f, 0.5f, 0.f,
+                         -a, 0.f, -a, 0.f, 0.5f, 0.f,
+                         -a, 0.f, -b, 0.f, 0.5f, 0.f,
+                         -a, 0.f, -b, 0.f, 0.5f, 0.f,
+                         -b, 0.f, -b, 0.f, 0.5f, 0.f,
+
+                         -a, 0.f, +b, 0.f, 0.5f, 0.f,
+                         -b, 0.f, +b, 0.f, 0.5f, 0.f,
+                         -b, 0.f, +b, 0.f, 0.5f, 0.f,
+                         -b, 0.f, -b, 0.f, 0.5f, 0.f,
+                         0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
+                         +b, 0.f, -b, 0.f, 0.5f, 0.f,
+                         0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
+                         +b, 0.f, +b, 0.f, 0.5f, 0.f,
+                         0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
+                         -b, 0.f, +b, 0.f, 0.5f, 0.f
+                        };
+
+    // full screen quad in normalized device coordinates (triangle strip)
+    const float quad[QUAD_VERTICES*3] = {1.f, 1.f, 0.9999f,
+                                                1.f, -1.f, 0.9999f,
+                                                -1.f, 1.f, 0.9999f,
+                                                -1.f, -1.f, 0.9999f};
+
+    m_floorVbuf = m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(floor));
+    m_floorVbuf->create();
+    u->uploadStaticBuffer(m_floorVbuf, floor);
+
+    m_quadVbuf = m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(quad));
+    m_quadVbuf->create();
+    u->uploadStaticBuffer(m_quadVbuf, quad);
+}
+
+QRhiTexture *glViewWidget::textureFromImage(const QImage &image, QRhiResourceUpdateBatch *u)
+{
+    const QImage img = toTextureImage(image);
+    QRhiTexture *tex = m_rhi->newTexture(QRhiTexture::RGBA8, img.size(), 1,
+                                         QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
+    tex->create();
+    u->uploadTexture(tex, img);
+    u->generateMips(tex);
+    return tex;
+}
+
+QRhiTexture *glViewWidget::cubeTextureFromFiles(const char *negx, const char *negy, const char *negz,
+                                                const char *posx, const char *posy, const char *posz,
+                                                QRhiResourceUpdateBatch *u)
+{
+    // Same face assignment as the OpenGL renderer had.
+    const char* faces[6] = { negz, posz, negy, posy, posx, negx }; // +X, -X, +Y, -Y, +Z, -Z
+    QImage images[6];
+    for(int i = 0; i < 6; ++i)
+    {
+        QImage img;
+        const bool loaded = img.load(faces[i]);
+        lenAssert(loaded);
+        images[i] = toTextureImage(img);
+    }
+
+    QRhiTexture *tex = m_rhi->newTexture(QRhiTexture::RGBA8, images[0].size(), 1,
+                                         QRhiTexture::CubeMap | QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
+    tex->create();
+    QRhiTextureUploadDescription desc({
+        QRhiTextureUploadEntry(0, 0, QRhiTextureSubresourceUploadDescription(images[0])),
+        QRhiTextureUploadEntry(1, 0, QRhiTextureSubresourceUploadDescription(images[1])),
+        QRhiTextureUploadEntry(2, 0, QRhiTextureSubresourceUploadDescription(images[2])),
+        QRhiTextureUploadEntry(3, 0, QRhiTextureSubresourceUploadDescription(images[3])),
+        QRhiTextureUploadEntry(4, 0, QRhiTextureSubresourceUploadDescription(images[4])),
+        QRhiTextureUploadEntry(5, 0, QRhiTextureSubresourceUploadDescription(images[5]))
+    });
+    u->uploadTexture(tex, desc);
+    u->generateMips(tex);
+    return tex;
+}
+
+void glViewWidget::createTextures(QRhiResourceUpdateBatch *u)
+{
+#define RASTER_SIZE (600)
+    QImage raster(RASTER_SIZE, RASTER_SIZE, QImage::Format_ARGB32);
+
+    for(int i = 0; i < RASTER_SIZE; ++i)
+    {
+        for(int j = 0; j < RASTER_SIZE; ++j)
         {
-            if(!trackList[i]->mMesh->isInit) {
-                trackList[i]->mMesh->init();
+            double major = std::min(fabs(i-RASTER_SIZE/2.f), fabs(j-RASTER_SIZE/2.f))/(RASTER_SIZE/2.f);
+            double minor = std::min((double)std::min(fabs(((i+(RASTER_SIZE/20))%(RASTER_SIZE/10)-(RASTER_SIZE/20.f))), fabs(((j+(RASTER_SIZE/20))%(RASTER_SIZE/10)-(RASTER_SIZE/20.f)))), 1.);
+            major = 1-major;
+            minor = 1-minor;
+            for(int k = 0; k < 9; ++k)
+            {
+                major *= major;
+                minor *= minor;
             }
+            major = 1-major;
+            minor = 1-0.5*minor;
+            major *= 255;
+            minor *= 255;
+            double col = std::min(major, minor);
+            raster.setPixel(i, j, 0xff000000 + ((int)col<<16) + ((int)col<<8) + (int)col);
+        }
+    }
+    m_rasterTexture = textureFromImage(raster, u);
 
-            if(trackList[i]->trackData->hasChanged)
-			{
-				trackList[i]->mMesh->recolorTrack();
-				trackList[i]->trackData->hasChanged = false;
-			}
-			if(!trackList[i]->mMesh->isWireframe) drawTrack(trackList[i], true);
-		}
-	}
+    if(pendingGroundTexture.isNull())
+    {
+        pendingGroundTexture.load(":/background.png");
+    }
+    m_floorTexture = textureFromImage(pendingGroundTexture, u);
+    pendingGroundTexture = QImage();
 
+    m_skyTexture = cubeTextureFromFiles(":/sky/negx.jpg", ":/sky/negy.jpg", ":/sky/negz.jpg",
+                                        ":/sky/posx.jpg", ":/sky/posy.jpg", ":/sky/posz.jpg", u);
 
-	occlusionFb->bind();
-
-	occlusionShader->bind();
-
-	glm::mat4 inverse = glm::inverse(ProjectionModelMatrix);
-
-	glm::vec4 topLeft = inverse * glm::vec4(-1, 1, 1, 1);
-	topLeft /= topLeft.w;
-	topLeft = -glm::vec4(glm::normalize(glm::vec3(topLeft)-cameraPos) ,0);
-
-	glm::vec4 topRight = inverse * glm::vec4(1, 1, 1, 1);
-	topRight /= topRight.w;
-	topRight = -glm::vec4(glm::normalize(glm::vec3(topRight)-cameraPos) ,0);
-
-	glm::vec4 bottomLeft = inverse * glm::vec4(-1, -1, 1, 1);
-	bottomLeft /= bottomLeft.w;
-	bottomLeft = -glm::vec4(glm::normalize(glm::vec3(bottomLeft)-cameraPos) ,0);
-
-	glm::vec4 bottomRight = inverse * glm::vec4(1, -1, 1, 1);
-	bottomRight /= bottomRight.w;
-	bottomRight = -glm::vec4(glm::normalize(glm::vec3(bottomRight)-cameraPos) ,0);
-
-	occlusionShader->useUniform("TL", topLeft.x, topLeft.y, topLeft.z);
-	occlusionShader->useUniform("TR", topRight.x, topRight.y, topRight.z);
-	occlusionShader->useUniform("BL", bottomLeft.x, bottomLeft.y, bottomLeft.z);
-	occlusionShader->useUniform("BR", bottomRight.x, bottomRight.y, bottomRight.z);
-	occlusionShader->useUniform("eyePos", &cameraPos);
-	occlusionShader->useUniform("tex", normalMapFb->getTexture());
-	occlusionShader->useUniform("width", 1.f/viewPortWidth);
-	occlusionShader->useUniform("height", 1.f/viewPortHeight);
-	glBindVertexArray(skyMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-
-	occlusionFb->unbind();
+    QImage metal;
+    const bool loaded = metal.load(":/metal.png");
+    lenAssert(loaded);
+    m_metalTexture = textureFromImage(metal, u);
 }
 
-void glViewWidget::drawDebug()
+void glViewWidget::resizeOffscreenTargets(const QSize &size)
 {
-	glDisable(GL_DEPTH_TEST);
-	debugShader->bind();
-	debugShader->useUniform("tex", preDistortionFb->getTexture());
-	glBindVertexArray(skyMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-	glEnable(GL_DEPTH_TEST);
+    if(!m_shadowRt)
+    {
+        m_shadowTex = m_rhi->newTexture(QRhiTexture::R8, size, 1, QRhiTexture::RenderTarget);
+        m_shadowTex->create();
+        m_shadowDs = m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1);
+        m_shadowDs->create();
+        QRhiTextureRenderTargetDescription shadowDesc{ QRhiColorAttachment(m_shadowTex) };
+        shadowDesc.setDepthStencilBuffer(m_shadowDs);
+        m_shadowRt = m_rhi->newTextureRenderTarget(shadowDesc);
+        m_shadowRp = m_shadowRt->newCompatibleRenderPassDescriptor();
+        m_shadowRt->setRenderPassDescriptor(m_shadowRp);
+        m_shadowRt->create();
+
+        m_normalTex = m_rhi->newTexture(QRhiTexture::RGBA16F, size, 1, QRhiTexture::RenderTarget);
+        m_normalTex->create();
+        m_normalDs = m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1);
+        m_normalDs->create();
+        QRhiTextureRenderTargetDescription normalDesc{ QRhiColorAttachment(m_normalTex) };
+        normalDesc.setDepthStencilBuffer(m_normalDs);
+        m_normalRt = m_rhi->newTextureRenderTarget(normalDesc);
+        m_normalRp = m_normalRt->newCompatibleRenderPassDescriptor();
+        m_normalRt->setRenderPassDescriptor(m_normalRp);
+        m_normalRt->create();
+
+        m_occlusionTex = m_rhi->newTexture(QRhiTexture::R8, size, 1, QRhiTexture::RenderTarget);
+        m_occlusionTex->create();
+        m_occlusionRt = m_rhi->newTextureRenderTarget({ QRhiColorAttachment(m_occlusionTex) });
+        m_occlusionRp = m_occlusionRt->newCompatibleRenderPassDescriptor();
+        m_occlusionRt->setRenderPassDescriptor(m_occlusionRp);
+        m_occlusionRt->create();
+    }
+    else
+    {
+        m_shadowTex->setPixelSize(size);
+        m_shadowTex->create();
+        m_shadowDs->setPixelSize(size);
+        m_shadowDs->create();
+        m_shadowRt->create();
+
+        m_normalTex->setPixelSize(size);
+        m_normalTex->create();
+        m_normalDs->setPixelSize(size);
+        m_normalDs->create();
+        m_normalRt->create();
+
+        m_occlusionTex->setPixelSize(size);
+        m_occlusionTex->create();
+        m_occlusionRt->create();
+    }
+    m_offscreenSize = size;
+    rebuildShaderResourceBindings();
 }
 
-void glViewWidget::drawOculus()
+void glViewWidget::rebuildShaderResourceBindings()
 {
-	glDisable(GL_DEPTH_TEST);
-	oculusShader->bind();
-	oculusShader->useUniform("tex", preDistortionFb->getTexture());
-	oculusShader->useUniform("hmdWarp", &HmdWarp);
-	float lensCenter = 0.5f-1.f*lensSep/hScreenSize;
-	oculusShader->useUniform("lensCenter", lensCenter);
-	oculusShader->useUniform("scale", OCULUS_SCALE);
-	glBindVertexArray(skyMesh.object);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-	glEnable(GL_DEPTH_TEST);
+    const QRhiShaderResourceBinding::StageFlags stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+    const QRhiShaderResourceBinding::StageFlags frag = QRhiShaderResourceBinding::FragmentStage;
+    const QRhiShaderResourceBinding ubo = QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, stages, m_ubuf, sizeof(SceneUniforms));
+
+    m_srbPlain->setBindings({ ubo });
+    m_srbPlain->create();
+
+    m_srbTrack->setBindings({
+        ubo,
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_metalTexture, m_linearMirror),
+        QRhiShaderResourceBinding::sampledTexture(2, frag, m_skyTexture, m_cubeSampler),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp),
+        QRhiShaderResourceBinding::sampledTexture(4, frag, m_occlusionTex, m_nearestClamp)
+    });
+    m_srbTrack->create();
+
+    m_srbFloor->setBindings({
+        ubo,
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_rasterTexture, m_linearRepeat),
+        QRhiShaderResourceBinding::sampledTexture(2, frag, m_floorTexture, m_linearMirror),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp)
+    });
+    m_srbFloor->create();
+
+    m_srbSky->setBindings({
+        ubo,
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_skyTexture, m_cubeSampler)
+    });
+    m_srbSky->create();
+
+    m_srbOcclusion->setBindings({
+        ubo,
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_normalTex, m_nearestClamp)
+    });
+    m_srbOcclusion->create();
+
+    const QVector<QRhiShaderResourceBinding> layoutBindings = styleBindings(m_styleDummyBuf);
+    m_srbStyleLayout->setBindings(layoutBindings.cbegin(), layoutBindings.cend());
+    m_srbStyleLayout->create();
+    ++m_srbGeneration;  // per-track style bindings reference the textures above
 }
 
-void glViewWidget::paintGL()
+QVector<QRhiShaderResourceBinding> glViewWidget::styleBindings(QRhiBuffer *spline) const
 {
-	if(initialized != 2) return;
-	if(gloParent->mGraphWidget) gloParent->mGraphWidget->setBezPoints();
-	if(!paintMode) return;
-
-	fov = gloParent->mOptions->fov;
-	shadowMode = gloParent->mOptions->shadowQuality;
-	setBackgroundColor(gloParent->mOptions->backgroundColor);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-
-	renderTime = frameTimer.nsecsElapsed()/1000000000.f;
-	frameTimer.start();
-
-	/*	static float avgTime = 0.f;
-	static int frames = 0;
-	frames++;
-	avgTime+=renderTime;
-	if(frames%60 == 0) {
-		qDebug("%4.1f fps", 60.f/avgTime);
-		avgTime = 0.f;
-	}*/
-
-	if(!legacyMode)
-	{
-		moveCamera();
-
-		if(!riftMode/* || !gloParent->isFullScreen()*/)
-		{
-			buildMatrices(0);
-			if(shadowMode == 0)   simpleShadowFb->clear();
-			else if(shadowMode > 0) shadowVolumeFb->clear();
-			occlusionFb->clear();
-			normalMapFb->clear();
-
-			//if(moveMode) updateLoD();
-
-			if(shadowMode > 0)
-			{
-				drawShadowVolumes();
-			}
-
-			if(shadowMode > 1) drawOcclusion();
-
-			QList<trackHandler*> trackList = gloParent->getTrackList();
-			for(int i = 0; i < trackList.size(); ++i)
-			{
-				if(trackList[i]->trackData->drawTrack)
-				{
-					if(trackList[i]->trackData->hasChanged)
-					{
-						trackList[i]->mMesh->recolorTrack();
-						trackList[i]->trackData->hasChanged = false;
-					}
-					if(shadowMode == 0 || trackList[i]->mMesh->isWireframe || trackList[i]->trackData->drawHeartline == 2)
-					{
-						drawSimpleSM(trackList[i]);
-					}
-				}
-			}
-
-			for(int i = 0; i < trackList.size(); ++i)
-			{
-				if(trackList[i]->trackData->drawTrack)
-				{
-					drawTrack(trackList[i]);
-				}
-			}
-			drawFloor();
-			drawSky();
-		}
-		else // rift mode
-		{
-			preDistortionFb->clear();
-			for(int p = 0; p < 2; ++p)
-			{
-				buildMatrices((p-0.5f)*fIPD);
-				glViewport(0, 0, 2*viewPortWidth/2, 2*viewPortHeight);
-
-				if(shadowMode == 0)   simpleShadowFb->clear();
-				else if(shadowMode > 0) shadowVolumeFb->clear();
-				occlusionFb->clear();
-				normalMapFb->clear();
-
-				//if(moveMode) updateLoD();
-
-				if(shadowMode > 0)
-				{
-					drawShadowVolumes();
-				}
-
-				if(shadowMode > 1) drawOcclusion();
-
-				QList<trackHandler*> trackList = gloParent->getTrackList();
-				for(int i = 0; i < trackList.size(); ++i)
-				{
-					if(trackList[i]->trackData->drawTrack)
-					{
-						if(trackList[i]->trackData->hasChanged)
-						{
-							trackList[i]->mMesh->recolorTrack();
-							trackList[i]->trackData->hasChanged = false;
-						}
-						if(shadowMode == 0 || trackList[i]->mMesh->isWireframe || trackList[i]->trackData->drawHeartline == 2)
-						{
-							drawSimpleSM(trackList[i]);
-						}
-					}
-				}
-
-				glViewport(p*2*viewPortWidth/2, 0, 2*viewPortWidth/2, 2*viewPortHeight);
-
-				preDistortionFb->bind();
-				for(int i = 0; i < trackList.size(); ++i)
-				{
-					if(trackList[i]->trackData->drawTrack)
-					{
-						drawTrack(trackList[i]);
-					}
-				}
-				drawFloor();
-				buildMatrices(0);
-				drawSky();
-				preDistortionFb->unbind();
-			}
-			glViewport(0, 0, viewPortWidth, viewPortHeight);
-			drawOculus();
-		}
-	}
-	else
-	{
-		moveCamera();
-		buildMatrices(0);
-		glMatrixMode(GL_MODELVIEW);
-		glLoadIdentity();
-		if(!povMode)
-		{
-			gluLookAt(cameraPos.x, cameraPos.y, cameraPos.z, cameraPos.x+freeFlyDir.x, cameraPos.y+freeFlyDir.y, cameraPos.z+freeFlyDir.z, 0.0, 1.0, 0.0);
-		}
-		else
-		{
-			glm::mat4 anchorBase = glm::translate(gloParent->curTrack()->startPos) * glm::rotate(TO_RAD(gloParent->curTrack()->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-			glm::vec3 vNormal = glm::vec3(anchorBase * glm::vec4(-povNode->vNorm, 0.f));
-			glm::vec3 vLookAt = glm::vec3(anchorBase * glm::vec4(povNode->vPos+povNode->vDirHeart(gloParent->curTrack()->fHeart), 1.f));
-			glm::vec3 vPosition = glm::vec3(anchorBase * glm::vec4(povNode->vPos, 1.f));
-			gluLookAt(vPosition.x, vPosition.y, vPosition.z, vLookAt.x, vLookAt.y, vLookAt.z, vNormal.x, vNormal.y, vNormal.z);
-		}
-		glMatrixMode(GL_PROJECTION);
-		glLoadIdentity();
-		gluPerspective(fov*0.5, this->width()/((double)this->height()), DNEAR, DFAR);
-
-		legacyDrawFloor();
-		QList<trackHandler*> trackList = gloParent->getTrackList();
-		for(int i = 0; i < trackList.size(); ++i)
-		{
-			if(trackList[i]->trackData->drawTrack)
-			{
-				legacyDrawTrack(trackList[i]);
-			}
-		}
-	}
+    const QRhiShaderResourceBinding::StageFlags stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+    const QRhiShaderResourceBinding::StageFlags frag = QRhiShaderResourceBinding::FragmentStage;
+    return {
+        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, stages, m_ubuf, sizeof(SceneUniforms)),
+        QRhiShaderResourceBinding::sampledTexture(1, frag, m_metalTexture, m_linearMirror),
+        QRhiShaderResourceBinding::sampledTexture(2, frag, m_skyTexture, m_cubeSampler),
+        QRhiShaderResourceBinding::sampledTexture(3, frag, m_shadowTex, m_nearestClamp),
+        QRhiShaderResourceBinding::sampledTexture(4, frag, m_occlusionTex, m_nearestClamp),
+        QRhiShaderResourceBinding::bufferLoad(5, QRhiShaderResourceBinding::VertexStage, spline)
+    };
 }
 
-QString glViewWidget::getGLVersionString()
+QRhiShaderResourceBindings *glViewWidget::styleSrbFor(trackMesh *mesh)
 {
-	return QString((const char*)glGetString(GL_VERSION));
+    QRhiBuffer *spline = mesh->gpu[trackMesh::StyleSpline];
+    if(!spline) return nullptr;
+    if(!mesh->styleSrb || mesh->styleSrbBuffer != spline || mesh->styleSrbGeneration != m_srbGeneration)
+    {
+        if(mesh->styleSrb) mesh->styleSrb->deleteLater();
+        mesh->styleSrb = m_rhi->newShaderResourceBindings();
+        const QVector<QRhiShaderResourceBinding> bindings = styleBindings(spline);
+        mesh->styleSrb->setBindings(bindings.cbegin(), bindings.cend());
+        mesh->styleSrb->create();
+        mesh->styleSrbBuffer = spline;
+        mesh->styleSrbGeneration = m_srbGeneration;
+    }
+    return mesh->styleSrb;
+}
+
+void glViewWidget::releaseAll()
+{
+    trackMesh::releaseAllGpuBuffers();
+
+    qDeleteAll(m_pipelines);
+    m_pipelines.clear();
+
+    QRhiResource* resources[] = {
+        m_srbPlain, m_srbTrack, m_srbFloor, m_srbSky, m_srbOcclusion, m_srbStyleLayout, m_styleDummyBuf,
+        m_shadowRt, m_shadowRp, m_shadowTex, m_shadowDs,
+        m_normalRt, m_normalRp, m_normalTex, m_normalDs,
+        m_occlusionRt, m_occlusionRp, m_occlusionTex,
+        m_rasterTexture, m_floorTexture, m_metalTexture, m_skyTexture,
+        m_nearestClamp, m_linearRepeat, m_linearMirror, m_cubeSampler,
+        m_ubuf, m_floorVbuf, m_quadVbuf
+    };
+    for(QRhiResource* r : resources)
+    {
+        delete r;
+    }
+
+    qDeleteAll(m_styleModelBufs);
+    m_styleModelBufs.clear();
+    m_transparentList.clear();
+
+    m_srbPlain = m_srbTrack = m_srbFloor = m_srbSky = m_srbOcclusion = m_srbStyleLayout = nullptr;
+    m_styleDummyBuf = nullptr;
+    m_shadowRt = m_normalRt = m_occlusionRt = nullptr;
+    m_shadowRp = m_normalRp = m_occlusionRp = nullptr;
+    m_shadowTex = m_normalTex = m_occlusionTex = nullptr;
+    m_shadowDs = m_normalDs = nullptr;
+    m_rasterTexture = m_floorTexture = m_metalTexture = m_skyTexture = nullptr;
+    m_nearestClamp = m_linearRepeat = m_linearMirror = m_cubeSampler = nullptr;
+    m_ubuf = m_floorVbuf = m_quadVbuf = nullptr;
+
+    for(int i = 0; i < ProgCount; ++i)
+    {
+        m_vs[i] = QShader();
+        m_fs[i] = QShader();
+    }
+
+    m_offscreenSize = QSize();
+    m_rhi = nullptr;
+    initialized = false;
+    ready = false;
+}
+
+QRhiShaderResourceBindings *glViewWidget::srbFor(Program prog)
+{
+    switch(prog)
+    {
+    case ProgTrack: return m_srbTrack;
+    case ProgFloor: return m_srbFloor;
+    case ProgSky: return m_srbSky;
+    case ProgOcclusion: return m_srbOcclusion;
+    case ProgStyle:
+    case ProgStyleNormals: return m_srbStyleLayout;
+    default: return m_srbPlain;
+    }
+}
+
+QRhiGraphicsPipeline *glViewWidget::pipeline(Program prog, QRhiGraphicsPipeline::Topology topology,
+                                             VertexFormat format, Target target, PipelineState state)
+{
+    const quint32 key = quint32(prog) | (quint32(topology) << 4) | (quint32(format) << 8)
+                        | (quint32(target) << 12) | (quint32(state) << 16);
+    QHash<quint32, QRhiGraphicsPipeline*>::const_iterator it = m_pipelines.constFind(key);
+    if(it != m_pipelines.constEnd()) return it.value();
+
+    QRhiGraphicsPipeline *ps = m_rhi->newGraphicsPipeline();
+    ps->setShaderStages({
+        { QRhiShaderStage::Vertex, m_vs[prog] },
+        { QRhiShaderStage::Fragment, m_fs[prog] }
+    });
+
+    quint32 stride = 0;
+    switch(format)
+    {
+    case FmtTrack: stride = sizeof(tracknode_t); break;
+    case FmtNode:  stride = sizeof(meshnode_t); break;
+    case FmtFloor: stride = 6*sizeof(float); break;
+    case FmtQuad:  stride = 3*sizeof(float); break;
+    case FmtStyle: stride = sizeof(StyleVertex); break;
+    }
+
+    // Attribute locations match the old glBindAttribLocation() calls.
+    QVector<QRhiVertexInputAttribute> attributes;
+    attributes.append(QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0));
+    QVector<QRhiVertexInputBinding> bindings = { QRhiVertexInputBinding(stride) };
+    if(format == FmtStyle)
+    {
+        attributes.append(QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, offsetof(StyleVertex, normal)));
+        attributes.append(QRhiVertexInputAttribute(0, 8, QRhiVertexInputAttribute::Float2, offsetof(StyleVertex, uv)));
+        attributes.append(QRhiVertexInputAttribute(0, 9, QRhiVertexInputAttribute::Float, offsetof(StyleVertex, faceRefZ)));
+        attributes.append(QRhiVertexInputAttribute(1, 10, QRhiVertexInputAttribute::Float, 0));
+        bindings.append(QRhiVertexInputBinding(sizeof(float), QRhiVertexInputBinding::PerInstance));
+    }
+    else if(prog == ProgTrack)
+    {
+        attributes.append(QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, vel)));
+        attributes.append(QRhiVertexInputAttribute(0, 2, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, rollSpeed)));
+        attributes.append(QRhiVertexInputAttribute(0, 3, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, yForce)));
+        attributes.append(QRhiVertexInputAttribute(0, 4, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, xForce)));
+        attributes.append(QRhiVertexInputAttribute(0, 5, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, flexion)));
+        attributes.append(QRhiVertexInputAttribute(0, 6, QRhiVertexInputAttribute::Float, offsetof(tracknode_t, selected)));
+        attributes.append(QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, offsetof(tracknode_t, normal)));
+        attributes.append(QRhiVertexInputAttribute(0, 8, QRhiVertexInputAttribute::Float2, offsetof(tracknode_t, uv)));
+    }
+    else if(prog == ProgNormals)
+    {
+        attributes.append(QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, offsetof(tracknode_t, normal)));
+    }
+    QRhiVertexInputLayout layout;
+    layout.setBindings(bindings.cbegin(), bindings.cend());
+    layout.setAttributes(attributes.cbegin(), attributes.cend());
+    ps->setVertexInputLayout(layout);
+
+    ps->setTopology(topology);
+    ps->setCullMode(QRhiGraphicsPipeline::None);
+    ps->setShaderResourceBindings(srbFor(prog));
+
+    bool hasDepthBuffer = true;
+    switch(target)
+    {
+    case TargetMain:
+        ps->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+        ps->setSampleCount(sampleCount());
+        break;
+    case TargetShadow:
+        ps->setRenderPassDescriptor(m_shadowRp);
+        break;
+    case TargetNormal:
+        ps->setRenderPassDescriptor(m_normalRp);
+        break;
+    case TargetOcclusion:
+        ps->setRenderPassDescriptor(m_occlusionRp);
+        hasDepthBuffer = false;
+        break;
+    }
+
+    const bool depthTest = hasDepthBuffer && (state == StateDefault || state == StateStencilVolume || state == StateTransparent);
+    ps->setDepthTest(depthTest);
+    ps->setDepthWrite(depthTest && state == StateDefault);
+    ps->setDepthOp(QRhiGraphicsPipeline::Less);
+
+    if(target == TargetMain)
+    {
+        // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        QRhiGraphicsPipeline::TargetBlend blend;
+        blend.enable = true;
+        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+        blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        blend.srcAlpha = QRhiGraphicsPipeline::SrcAlpha;
+        blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        ps->setTargetBlends({ blend });
+    }
+
+    if(state == StateStencilVolume || state == StateStencilMask)
+    {
+        QRhiGraphicsPipeline::StencilOpState front;
+        QRhiGraphicsPipeline::StencilOpState back;
+        if(state == StateStencilVolume)
+        {
+            // z-fail shadow volumes: count back faces up and front faces down
+            front.failOp = QRhiGraphicsPipeline::Keep;
+            front.depthFailOp = QRhiGraphicsPipeline::DecrementAndWrap;
+            front.passOp = QRhiGraphicsPipeline::Keep;
+            front.compareOp = QRhiGraphicsPipeline::Always;
+            back.failOp = QRhiGraphicsPipeline::Keep;
+            back.depthFailOp = QRhiGraphicsPipeline::IncrementAndWrap;
+            back.passOp = QRhiGraphicsPipeline::Keep;
+            back.compareOp = QRhiGraphicsPipeline::Always;
+
+            QRhiGraphicsPipeline::TargetBlend noColor;
+            noColor.colorWrite = QRhiGraphicsPipeline::ColorMask();
+            ps->setTargetBlends({ noColor });
+        }
+        else
+        {
+            // fill everything outside the shadow volumes (stencil == 0)
+            front.failOp = QRhiGraphicsPipeline::Keep;
+            front.depthFailOp = QRhiGraphicsPipeline::Keep;
+            front.passOp = QRhiGraphicsPipeline::Keep;
+            front.compareOp = QRhiGraphicsPipeline::Equal;
+            back = front;
+        }
+        ps->setStencilTest(true);
+        ps->setStencilFront(front);
+        ps->setStencilBack(back);
+        ps->setStencilReadMask(0xFF);
+        ps->setStencilWriteMask(0xFF);
+    }
+
+    if(!ps->create())
+    {
+        qWarning("Failed to create graphics pipeline 0x%x", key);
+    }
+    m_pipelines.insert(key, ps);
+    return ps;
+}
+
+void glViewWidget::uploadMesh(trackMesh *mesh, QRhiResourceUpdateBatch *u)
+{
+    if(!mesh->gpuDirty) return;
+    mesh->gpuDirty = false;
+
+    auto upload = [&](int slot, QRhiBuffer::UsageFlags usage, const void *data, qsizetype bytes)
+    {
+        QRhiBuffer *&buf = mesh->gpu[slot];
+        const quint32 size = quint32(bytes);
+        if(size == 0)
+        {
+            if(buf) buf->deleteLater();
+            buf = nullptr;
+            return;
+        }
+        if(buf && buf->size() < size)
+        {
+            buf->deleteLater();
+            buf = nullptr;
+        }
+        if(!buf)
+        {
+            buf = m_rhi->newBuffer(QRhiBuffer::Static, usage, size);
+            buf->create();
+        }
+        u->uploadStaticBuffer(buf, 0, size, data);
+    };
+
+    // The heartline is drawn with the track shaders, which read every
+    // track attribute, so give it the track vertex layout.
+    QVector<tracknode_t> heartline(mesh->heartline.size());
+    for(int i = 0; i < mesh->heartline.size(); ++i)
+    {
+        tracknode_t &n = heartline[i];
+        n.pos = mesh->heartline[i].pos;
+        n.normal = glm::vec3(0.f);
+        n.uv = glm::vec2(0.f);
+        n.vel = n.rollSpeed = n.yForce = n.xForce = n.flexion = n.selected = 0.f;
+        n.node = mesh->heartline[i].node;
+    }
+
+    upload(trackMesh::RailVertices, QRhiBuffer::VertexBuffer, mesh->rails.constData(), mesh->rails.size()*sizeof(tracknode_t));
+    upload(trackMesh::RailIndices, QRhiBuffer::IndexBuffer, mesh->pipeIndices.constData(), mesh->pipeIndices.size()*sizeof(int));
+    upload(trackMesh::CrosstieVertices, QRhiBuffer::VertexBuffer, mesh->crossties.constData(), mesh->crossties.size()*sizeof(tracknode_t));
+    upload(trackMesh::SupportVertices, QRhiBuffer::VertexBuffer, mesh->rendersupports.constData(), mesh->rendersupports.size()*sizeof(tracknode_t));
+    upload(trackMesh::HeartlineVertices, QRhiBuffer::VertexBuffer, heartline.constData(), heartline.size()*sizeof(tracknode_t));
+    upload(trackMesh::RailShadowVertices, QRhiBuffer::VertexBuffer, mesh->railshadows.constData(), mesh->railshadows.size()*sizeof(meshnode_t));
+    upload(trackMesh::RailShadowIndices, QRhiBuffer::IndexBuffer, mesh->shadowIndices.constData(), mesh->shadowIndices.size()*sizeof(int));
+    upload(trackMesh::SupportShadowVertices, QRhiBuffer::VertexBuffer, mesh->supportshadows.constData(), mesh->supportshadows.size()*sizeof(meshnode_t));
+    upload(trackMesh::CrosstieShadowVertices, QRhiBuffer::VertexBuffer, mesh->crosstieshadows.constData(), mesh->crosstieshadows.size()*sizeof(meshnode_t));
+    upload(trackMesh::StyleSpline, QRhiBuffer::StorageBuffer, mesh->styleSpline.constData(), mesh->styleSpline.size()*sizeof(stylesample_t));
+    upload(trackMesh::StyleInstances, QRhiBuffer::VertexBuffer, mesh->styleInstances.constData(), mesh->styleInstances.size()*sizeof(float));
+    uploadStyleModels(mesh, u);
+}
+
+// Style meshes are shared between tracks and never change once loaded.
+void glViewWidget::uploadStyleModels(trackMesh *mesh, QRhiResourceUpdateBatch *u)
+{
+    for(const styledraw_t &draw : mesh->styleDraws)
+    {
+        if(m_styleModelBufs.contains(draw.model)) continue;
+        const quint32 size = quint32(draw.model->vertices.size()*sizeof(StyleVertex));
+        QRhiBuffer *buf = nullptr;
+        if(size)
+        {
+            buf = m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, size);
+            buf->create();
+            u->uploadStaticBuffer(buf, draw.model->vertices.constData());
+        }
+        m_styleModelBufs.insert(draw.model, buf);
+    }
+}
+
+void glViewWidget::applyPendingGroundTexture(QRhiResourceUpdateBatch *u)
+{
+    if(pendingGroundTexture.isNull()) return;
+
+    if(m_floorTexture) m_floorTexture->deleteLater();
+    m_floorTexture = textureFromImage(pendingGroundTexture, u);
+    pendingGroundTexture = QImage();
+    rebuildShaderResourceBindings();
+}
+
+/* ---------------------------------------------------------------------------
+ *  Frame building
+ * ------------------------------------------------------------------------ */
+
+quint32 glViewWidget::allocUniforms(const SceneUniforms &uniforms)
+{
+    const quint32 offset = quint32(m_uniformData.size());
+    m_uniformData.resize(offset + m_uniformSlotSize);
+    memcpy(m_uniformData.data() + offset, &uniforms, sizeof(SceneUniforms));
+    return offset;
+}
+
+SceneUniforms glViewWidget::baseUniforms() const
+{
+    SceneUniforms s;
+    s.projectionMatrix = ProjectionMatrix;
+    s.modelMatrix = ModelMatrix;
+    s.anchorBase = glm::mat4(1.f);
+    s.eyePos = glm::vec4(cameraPos, 1.f);
+    s.lightDir = glm::vec4(lightDir, 0.f);
+    s.defaultColor = glm::vec4(0.f);
+    s.sectionColor = glm::vec4(0.f);
+    s.transitionColor = glm::vec4(0.f);
+    s.cornerTL = glm::vec4(0.f);
+    s.cornerTR = glm::vec4(0.f);
+    s.cornerBL = glm::vec4(0.f);
+    s.cornerBR = glm::vec4(0.f);
+    s.params = glm::vec4(floorOpacity, 0.f, 1.f/viewPortWidth, 1.f/viewPortHeight);
+    s.flags = glm::ivec4(curTrackShader, drawBorder, gloParent->mOptions->drawGrid ? 1 : 0, 0);
+    s.styleShape = glm::vec4(1.f, 1.f, 0.f, 0.f);
+    s.styleParams = glm::vec4(0.f);
+    s.styleColor = glm::vec4(0.f, 0.f, 0.f, 1.f);
+    return s;
+}
+
+glm::mat4 glViewWidget::anchorFor(track *myTrack) const
+{
+    return glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
+}
+
+// View directions at the four screen corners, named by their position in
+// normalized device coordinates (TL = (-1, 1)). ProjectionMatrix already
+// contains the backend's clip space correction, so render-target textures can
+// be addressed with uv = 0.5*(ndc+1) on any backend.
+void glViewWidget::computeCorners(SceneUniforms &s) const
+{
+    const glm::mat4 inverse = glm::inverse(ProjectionModelMatrix);
+    auto corner = [&](float x, float y)
+    {
+        glm::vec4 p = inverse * glm::vec4(x, y, 1, 1);
+        p /= p.w;
+        return -glm::vec4(glm::normalize(glm::vec3(p)-cameraPos), 0);
+    };
+    s.cornerTL = corner(-1, 1);
+    s.cornerTR = corner(1, 1);
+    s.cornerBL = corner(-1, -1);
+    s.cornerBR = corner(1, -1);
+}
+
+void glViewWidget::addDraw(DrawList &list, QRhiGraphicsPipeline *ps, Program prog, quint32 uniformOffset,
+                           QRhiBuffer *vbuf, quint32 count, QRhiBuffer *ibuf, quint32 first)
+{
+    if(!vbuf || count == 0) return;
+    DrawCmd cmd;
+    cmd.pipeline = ps;
+    cmd.srb = srbFor(prog);
+    cmd.uniformOffset = uniformOffset;
+    cmd.vbuf = vbuf;
+    cmd.ibuf = ibuf;
+    cmd.count = count;
+    cmd.first = first;
+    cmd.instanceBuf = nullptr;
+    cmd.instanceOffset = 0;
+    cmd.instanceCount = 1;
+    cmd.styleMesh = nullptr;
+    list.append(cmd);
+}
+
+// Rails, crossties and supports of one track, as drawn by every pass.
+void glViewWidget::addTrackGeometry(DrawList &list, trackMesh *mesh, Program prog, Target target,
+                                    PipelineState state, quint32 offset, quint32 supportOffset, bool rails)
+{
+    const bool wire = mesh->isWireframe;
+    QRhiGraphicsPipeline *strip = pipeline(prog, wire ? QRhiGraphicsPipeline::LineStrip : QRhiGraphicsPipeline::TriangleStrip,
+                                           FmtTrack, target, state);
+    if(rails && mesh->gpu[trackMesh::RailIndices])
+    {
+        for(int i = 0; i < mesh->pipeBorders.size()-1; ++i)
+        {
+            addDraw(list, strip, prog, offset, mesh->gpu[trackMesh::RailVertices],
+                    mesh->pipeBorders[i+1]-mesh->pipeBorders[i], mesh->gpu[trackMesh::RailIndices], mesh->pipeBorders[i]);
+        }
+    }
+
+    QRhiGraphicsPipeline *tris = pipeline(prog, wire ? QRhiGraphicsPipeline::Lines : QRhiGraphicsPipeline::Triangles,
+                                          FmtTrack, target, state);
+    if(rails)
+    {
+        addDraw(list, tris, prog, offset, mesh->gpu[trackMesh::CrosstieVertices], mesh->crossties.size());
+    }
+
+    if(wire)
+    {
+        addDraw(list, tris, prog, supportOffset, mesh->gpu[trackMesh::SupportVertices], mesh->rendersupports.size());
+    }
+    else
+    {
+        for(int i = 0; i < mesh->supportsSize; ++i)
+        {
+            addDraw(list, strip, prog, supportOffset, mesh->gpu[trackMesh::SupportVertices], SUPPORT_VERTICES, nullptr, i*SUPPORT_VERTICES);
+        }
+    }
+}
+
+void glViewWidget::prepareTrack(DrawList &list, trackHandler *_track, bool toNormalMap)
+{
+    const Program prog = toNormalMap ? ProgNormals : ProgTrack;
+    const Target target = toNormalMap ? TargetNormal : TargetMain;
+
+    trackMesh* mesh = _track->mMesh;
+    track* myTrack = _track->trackData;
+
+    SceneUniforms s = baseUniforms();
+    s.anchorBase = anchorFor(myTrack);
+    QColor* tempColor = _track->trackColors;
+    s.defaultColor = colorToVec(tempColor[0]);
+    s.sectionColor = colorToVec(tempColor[1]);
+    s.transitionColor = colorToVec(tempColor[2]);
+    const quint32 base = allocUniforms(s);
+
+    if(myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
+    {
+        prepareStyle(list, _track, s, toNormalMap);
+        s.defaultColor = mesh->isWireframe ? glm::vec4(0.6f, 0.2f, 0.2f, 1.f) : glm::vec4(0.6f, 0.6f, 0.6f, 1.f);
+        const quint32 supports = allocUniforms(s);
+        addTrackGeometry(list, mesh, prog, target, StateDefault, base, supports, !mesh->replacesRails());
+    }
+
+    if(myTrack->drawHeartline != 1)
+    {
+        s.defaultColor = glm::vec4(0.9f, 0.9f, 0.4f, 1.f);
+        const quint32 heart = allocUniforms(s);
+        addDraw(list, pipeline(prog, QRhiGraphicsPipeline::LineStrip, FmtTrack, target), prog, heart,
+                mesh->gpu[trackMesh::HeartlineVertices], mesh->heartline.size());
+    }
+}
+
+// Custom style meshes, instanced along the track (shaders/style.vert).
+// Clearance envelopes are see-through and go to m_transparentList.
+void glViewWidget::prepareStyle(DrawList &list, trackHandler *_track, const SceneUniforms &base, bool toNormalMap)
+{
+    trackMesh* mesh = _track->mMesh;
+    if(mesh->styleDraws.isEmpty() || !mesh->gpu[trackMesh::StyleSpline] || !mesh->gpu[trackMesh::StyleInstances]) return;
+
+    const Program prog = toNormalMap ? ProgStyleNormals : ProgStyle;
+    const Target target = toNormalMap ? TargetNormal : TargetMain;
+    for(const styledraw_t &draw : mesh->styleDraws)
+    {
+        if(draw.transparent && toNormalMap) continue;
+        QRhiBuffer *vbuf = m_styleModelBufs.value(draw.model);
+        if(!vbuf) continue;
+
+        SceneUniforms s = base;
+        s.styleShape = draw.shape;
+        s.styleParams = glm::vec4(draw.minZ, _track->trackData->fHeart, mesh->styleLength, draw.smooth ? 1.f : 0.f);
+        s.styleColor = glm::vec4(draw.color, draw.transparent ? 0.3f : 1.f);
+        s.flags.w = draw.useColor ? 1 : 0;
+
+        DrawList &dst = draw.transparent ? m_transparentList : list;
+        addDraw(dst, pipeline(prog, QRhiGraphicsPipeline::Triangles, FmtStyle, target,
+                              draw.transparent ? StateTransparent : StateDefault),
+                prog, allocUniforms(s), vbuf, quint32(draw.model->vertices.size()));
+        DrawCmd &cmd = dst.last();
+        cmd.instanceBuf = mesh->gpu[trackMesh::StyleInstances];
+        cmd.instanceOffset = quint32(draw.firstInstance*sizeof(float));
+        cmd.instanceCount = quint32(draw.instanceCount);
+        cmd.styleMesh = mesh;
+    }
+}
+
+void glViewWidget::prepareSimpleSM(DrawList &list, trackHandler *_track)
+{
+    trackMesh* mesh = _track->mMesh;
+    track* myTrack = _track->trackData;
+
+    SceneUniforms s = baseUniforms();
+    s.anchorBase = anchorFor(myTrack);
+    const quint32 offset = allocUniforms(s);
+
+    if(myTrack->drawHeartline != 2)
+    {
+        addTrackGeometry(list, mesh, ProgSimpleSM, TargetShadow, StateNoDepth, offset, offset);
+    }
+    else
+    {
+        addDraw(list, pipeline(ProgSimpleSM, QRhiGraphicsPipeline::LineStrip, FmtTrack, TargetShadow, StateNoDepth),
+                ProgSimpleSM, offset, mesh->gpu[trackMesh::HeartlineVertices], mesh->heartline.size());
+    }
+}
+
+void glViewWidget::prepareShadowVolumes(DrawList &list)
+{
+    QList<trackHandler*> trackList = gloParent->getTrackList();
+
+    /* RENDER MESHES */
+    SceneUniforms s = baseUniforms();
+    addDraw(list, pipeline(ProgShadowVolume, QRhiGraphicsPipeline::TriangleStrip, FmtFloor, TargetShadow),
+            ProgShadowVolume, allocUniforms(s), m_floorVbuf, FLOOR_VERTICES);
+
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        track* myTrack = trackList[i]->trackData;
+        if(myTrack->drawTrack && myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
+        {
+            s.anchorBase = anchorFor(myTrack);
+            const quint32 offset = allocUniforms(s);
+            addTrackGeometry(list, trackList[i]->mMesh, ProgShadowVolume, TargetShadow, StateDefault, offset, offset);
+        }
+    }
+
+    /* RENDER SHADOW VOLUMES NOW */
+    QRhiGraphicsPipeline *volume = pipeline(ProgShadowVolume, QRhiGraphicsPipeline::Triangles, FmtNode,
+                                            TargetShadow, StateStencilVolume);
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        track* myTrack = trackList[i]->trackData;
+        if(myTrack->drawTrack && myTrack->drawHeartline != 2 && myTrack->lSections.size()!=0)
+        {
+            trackMesh* mesh = trackList[i]->mMesh;
+            s.anchorBase = anchorFor(myTrack);
+            const quint32 offset = allocUniforms(s);
+            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::RailShadowVertices],
+                    mesh->shadowIndices.size(), mesh->gpu[trackMesh::RailShadowIndices]);
+            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::SupportShadowVertices], mesh->supportshadows.size());
+            addDraw(list, volume, ProgShadowVolume, offset, mesh->gpu[trackMesh::CrosstieShadowVertices], mesh->crosstieshadows.size());
+        }
+    }
+
+    /* RENDER MASK */
+    SceneUniforms mask = baseUniforms();
+    mask.projectionMatrix = glm::mat4(1.f);
+    mask.modelMatrix = glm::mat4(1.f);
+    mask.anchorBase = glm::mat4(1.f);
+    mask.params.y = 1.f;
+    addDraw(list, pipeline(ProgShadowVolume, QRhiGraphicsPipeline::TriangleStrip, FmtQuad, TargetShadow, StateStencilMask),
+            ProgShadowVolume, allocUniforms(mask), m_quadVbuf, QUAD_VERTICES);
+}
+
+void glViewWidget::prepareOcclusion(DrawList &normalList, DrawList &occlusionList)
+{
+    QList<trackHandler*> trackList = gloParent->getTrackList();
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        if(trackList[i]->trackData->drawTrack && !trackList[i]->mMesh->isWireframe)
+        {
+            prepareTrack(normalList, trackList[i], true);
+        }
+    }
+
+    SceneUniforms s = baseUniforms();
+    computeCorners(s);
+    addDraw(occlusionList, pipeline(ProgOcclusion, QRhiGraphicsPipeline::TriangleStrip, FmtQuad, TargetOcclusion, StateNoDepth),
+            ProgOcclusion, allocUniforms(s), m_quadVbuf, QUAD_VERTICES);
+}
+
+void glViewWidget::prepareFloor(DrawList &list)
+{
+    addDraw(list, pipeline(ProgFloor, QRhiGraphicsPipeline::TriangleStrip, FmtFloor, TargetMain),
+            ProgFloor, allocUniforms(baseUniforms()), m_floorVbuf, FLOOR_VERTICES);
+}
+
+void glViewWidget::prepareSky(DrawList &list)
+{
+    SceneUniforms s = baseUniforms();
+    computeCorners(s);
+    addDraw(list, pipeline(ProgSky, QRhiGraphicsPipeline::TriangleStrip, FmtQuad, TargetMain),
+            ProgSky, allocUniforms(s), m_quadVbuf, QUAD_VERTICES);
+}
+
+void glViewWidget::recordPass(QRhiCommandBuffer *cb, QRhiRenderTarget *rt, const QColor &clear,
+                              const DrawList &list, QRhiResourceUpdateBatch *u)
+{
+    cb->beginPass(rt, clear, QRhiDepthStencilClearValue(1.0f, 0), u);
+    const QSize size = rt->pixelSize();
+    QRhiGraphicsPipeline *bound = nullptr;
+    for(const DrawCmd &d : list)
+    {
+        if(d.pipeline != bound)
+        {
+            cb->setGraphicsPipeline(d.pipeline);
+            cb->setViewport(QRhiViewport(0, 0, size.width(), size.height()));
+            bound = d.pipeline;
+        }
+        const QRhiCommandBuffer::DynamicOffset dynamicOffset(0, d.uniformOffset);
+        QRhiShaderResourceBindings *srb = d.styleMesh ? styleSrbFor(d.styleMesh) : d.srb;
+        if(!srb) continue;
+        cb->setShaderResources(srb, 1, &dynamicOffset);
+        const QRhiCommandBuffer::VertexInput vertexInput(d.vbuf, 0);
+        if(d.instanceBuf)
+        {
+            const QRhiCommandBuffer::VertexInput inputs[2] = { vertexInput, { d.instanceBuf, d.instanceOffset } };
+            cb->setVertexInput(0, 2, inputs);
+            cb->draw(d.count, d.instanceCount);
+        }
+        else if(d.ibuf)
+        {
+            cb->setVertexInput(0, 1, &vertexInput, d.ibuf, 0, QRhiCommandBuffer::IndexUInt32);
+            cb->drawIndexed(d.count, 1, d.first);
+        }
+        else
+        {
+            cb->setVertexInput(0, 1, &vertexInput);
+            cb->draw(d.count, 1, d.first);
+        }
+    }
+    cb->endPass();
+}
+
+void glViewWidget::render(QRhiCommandBuffer *cb)
+{
+    if(!ready) return;
+    if(gloParent->mGraphWidget) gloParent->mGraphWidget->setBezPoints();
+    if(!paintMode) return;
+
+    fov = gloParent->mOptions->fov;
+    shadowMode = gloParent->mOptions->shadowQuality;
+    setBackgroundColor(gloParent->mOptions->backgroundColor);
+
+    renderTime = frameTimer.nsecsElapsed()/1000000000.f;
+    frameTimer.start();
+
+    moveCamera();
+    buildMatrices(0);
+
+    QRhiResourceUpdateBatch *u = m_rhi->nextResourceUpdateBatch();
+    applyPendingGroundTexture(u);
+
+    QList<trackHandler*> trackList = gloParent->getTrackList();
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        if(!trackList[i]->trackData->drawTrack) continue;
+        if(!trackList[i]->mMesh->isInit)
+        {
+            trackList[i]->mMesh->init();
+        }
+        if(trackList[i]->trackData->hasChanged)
+        {
+            trackList[i]->mMesh->recolorTrack();
+            trackList[i]->trackData->hasChanged = false;
+        }
+        uploadMesh(trackList[i]->mMesh, u);
+    }
+
+    // Every draw gets its own uniform slot, so all uniform data for the frame
+    // is collected first and uploaded once before the first pass.
+    m_uniformData.clear();
+    m_transparentList.clear();
+    DrawList shadowList, normalList, occlusionList, mainList;
+
+    if(shadowMode > 0)
+    {
+        prepareShadowVolumes(shadowList);
+    }
+    if(shadowMode > 1)
+    {
+        prepareOcclusion(normalList, occlusionList);
+    }
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        if(trackList[i]->trackData->drawTrack)
+        {
+            if(shadowMode == 0 || trackList[i]->mMesh->isWireframe || trackList[i]->trackData->drawHeartline == 2)
+            {
+                prepareSimpleSM(shadowList, trackList[i]);
+            }
+        }
+    }
+    for(int i = 0; i < trackList.size(); ++i)
+    {
+        if(trackList[i]->trackData->drawTrack)
+        {
+            prepareTrack(mainList, trackList[i], false);
+        }
+    }
+    prepareFloor(mainList);
+    prepareSky(mainList);
+    mainList += m_transparentList;
+
+    const quint32 uniformBytes = quint32(m_uniformData.size());
+    if(uniformBytes > m_ubuf->size())
+    {
+        m_ubuf->setSize(qMax(uniformBytes, 2*m_ubuf->size()));
+        m_ubuf->create();
+        rebuildShaderResourceBindings();
+    }
+    u->updateDynamicBuffer(m_ubuf, 0, uniformBytes, m_uniformData.constData());
+
+    // simple shadows (mode 0) start lit, shadow volumes start in shadow
+    const QColor shadowClear = shadowMode == 0 ? QColor(255, 255, 255) : QColor(0, 0, 0);
+    recordPass(cb, m_shadowRt, shadowClear, shadowList, u);
+    if(shadowMode > 1)
+    {
+        recordPass(cb, m_normalRt, QColor::fromRgbF(0.f, 0.f, 0.f, 1.f), normalList, nullptr);
+    }
+    recordPass(cb, m_occlusionRt, QColor(0, 0, 0), occlusionList, nullptr);
+    recordPass(cb, renderTarget(), clearColor, mainList, nullptr);
+}
+
+QString glViewWidget::getRendererString()
+{
+    if(rendererString.isEmpty()) return QString("Vulkan not available");
+    return rendererString;
 }
 
 bool glViewWidget::loadGroundTexture(QString fileName)
 {
-	QImage img(fileName);
-	if(img.isNull())
-	{
-		return false;
-	}
-	if(floorTexture)
-	{
-		floorTexture->changeTexture(img);
-	}
-	else
-	{
-		floorTexture = new myTexture(img, 2);
-	}
-	return true;
+    QImage img(fileName);
+    if(img.isNull())
+    {
+        return false;
+    }
+    // uploaded on the next frame
+    pendingGroundTexture = img;
+    update();
+    return true;
 }
 
 void glViewWidget::setBackgroundColor(QColor _background)
 {
-	//if(legacyMode)
-	{
-		clearColor = _background;
-		glClearColor(_background.red()/255.f, _background.green()/255.f, _background.blue()/255.f, 1.f);
-	}
-	/*else
-	{
-		clearColor = _background;
-		glClearColor(1, 1, 1, 1);
-	}*/
+    clearColor = _background;
 }
 
-void glViewWidget::initializeGL()
-{
-	if(initialized) return;
-	initialized++;
-
-	myTexture::initialize();
-	drawBorder = 0;
-	moveMode = false;
-	povMode = false;
-	povPos = 0;
-	cameraJump = 0;
-	povNode = NULL;
-	paintMode = true;
-	riftMode = false;
-
-	freeFlyPos = glm::vec3(0.0f, 10.0f, 20.0f);
-	freeFlyDir = glm::vec3(0.0f, 0.0f, -1.0f);
-	freeFlySide = glm::vec3(1.0f, 0.0f, 0.0f);
-	cameraDir = glm::vec3(0.0f, 0.0f, -1.0f);
-	cameraMov = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
-	cameraBoost = 1.0f;
-	curTrackShader = 0;
-	fov = gloParent->mOptions->fov;
-	shadowMode = gloParent->mOptions->shadowQuality;
-
-	lightDir = glm::normalize(glm::vec3(0, -1, 0));
-
-	floorTexture = NULL;
-	rasterTexture = NULL;
-	metalTexture = NULL;
-	skyTexture = NULL;
-
-	qDebug("found OpenGL Context:");
-	qDebug("Vendor: %s", glGetString(GL_VENDOR));
-	qDebug("Renderer: %s", glGetString(GL_RENDERER));
-	qDebug("Version: %s", glGetString(GL_VERSION));
-	qDebug("Samples: %d %d", this->format().sampleBuffers(), this->format().samples());
-
-#ifndef Q_OS_MAC // on Win / Unix
-	if(glewInit() != GLEW_OK)
-	{
-		qDebug("GLEW initialization failed, aborting!");
-		exit(4);
-	}
-	else
-	{
-		qDebug("GLEW initialization successful!");
-	}
-#endif
-#ifdef Q_OS_MAC
-#endif
-
-	glEnable(GL_BLEND);
-	glEnable(GL_MULTISAMPLE);
-	//glEnable(GL_POLYGON_SMOOTH);
-	//glEnable(GL_LINE_SMOOTH);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-
-	setBackgroundColor(gloParent->mOptions->backgroundColor);
-
-	gloParent->initProject();
-
-	viewPortHeight = this->height();
-	viewPortWidth = this->width();
-
-#ifdef USE_OVR
-	if(riftMode)
-	{
-		System::Init(Log::ConfigureDefaultLog(LogMask_All));
-		Ptr<DeviceManager> pManager = *DeviceManager::Create();
-		Ptr<HMDDevice> pHMD = *pManager->EnumerateDevices<HMDDevice>(true).CreateDevice();
-		HMDInfo info;
-		sensor = NULL;
-		sensFusion = NULL;
-		if(pHMD && pHMD->GetDeviceInfo(&info))
-		{
-			fEyeToScreen = info.EyeToScreenDistance;
-			fIPD = info.InterpupillaryDistance;
-			HmdWarp.x = info.DistortionK[0];
-			HmdWarp.y = info.DistortionK[1];
-			HmdWarp.z = info.DistortionK[2];
-			HmdWarp.w = info.DistortionK[3];
-			lensSep = info.LensSeparationDistance;
-			hScreenSize = info.HScreenSize;
-			vScreenSize = info.VScreenSize;
-			sensor = pHMD->GetSensor();
-		}
-		else
-		{
-			HmdWarp.x = 1.f;
-			HmdWarp.y = 0.22f;
-			HmdWarp.z = 0.24f;
-			HmdWarp.w = 0.f;
-			lensSep = 0.0635f;
-			hScreenSize = 0.14976f;
-			vScreenSize = 0.0936f;
-			fEyeToScreen = 0.041f;
-			fIPD = 0.0655f;
-		}
-		if(sensor)
-		{
-			sensFusion = new SensorFusion();
-			sensFusion->AttachToSensor(sensor);
-			qDebug("sensor fusion ready");
-		}
-	}
-#endif
-	if(!legacyMode)
-	{
-		glEnable(GL_DEPTH_TEST);
-
-		initFloorMesh();
-		initShaders();
-		initTextures();
-
-
-		/*initFloor();
-		initFloorShader();
-
-		initTrackShader();
-
-		initHeartShader();
-
-		initDeferred();*/
-	}
-	initialized++;
-}
-
-void glViewWidget::resizeGL(int w, int h)
-{
-	viewPortWidth = w;
-	viewPortHeight = h;
-	if(riftMode/* && gloParent->isFullScreen()*/)
-	{
-		glViewport(0, 0, w/2, h);
-		if(simpleShadowFb) simpleShadowFb->resize(w/2, h);
-		if(shadowVolumeFb) shadowVolumeFb->resize(w/2, h);
-		if(normalMapFb) normalMapFb->resize(w/2, h);
-		if(occlusionFb) occlusionFb->resize(w/2, h);
-	}
-	else
-	{
-		glViewport(0, 0, w, h);
-		if(simpleShadowFb) simpleShadowFb->resize(w, h);
-		if(shadowVolumeFb) shadowVolumeFb->resize(w, h);
-		if(normalMapFb) normalMapFb->resize(w, h);
-		if(occlusionFb) occlusionFb->resize(w, h);
-	}
-	if(preDistortionFb) preDistortionFb->resize(2*w, 2*h);
-}
+/* ---------------------------------------------------------------------------
+ *  Input
+ * ------------------------------------------------------------------------ */
 
 void glViewWidget::mousePressEvent(QMouseEvent *event)
 {
@@ -919,7 +1289,6 @@ void glViewWidget::mousePressEvent(QMouseEvent *event)
 		this->setFocus();
 		this->grabKeyboard();
 		hasChanged = true;
-        //this->cursor().setPos(this->mapToGlobal(QPoint(this->width()/2.0, this->height()/2.0)));
 	}
 	else
 	{
@@ -933,7 +1302,7 @@ void glViewWidget::mousePressEvent(QMouseEvent *event)
 
 void glViewWidget::mouseMoveEvent(QMouseEvent *event)
 {
-
+    Q_UNUSED(event);
 }
 
 void glViewWidget::keyPressEvent(QKeyEvent *event)
@@ -1008,9 +1377,6 @@ void glViewWidget::keyReleaseEvent(QKeyEvent *event)
 		} else {
 			gloParent->hideAll();
 			gloParent->showFullScreen();
-			//this->setWindowState(Qt::WindowFullScreen);
-			//this->setMouseTracking(true);
-			//this->setFocus();
 		}
 		break;
 	case Qt::Key_B:
@@ -1050,273 +1416,12 @@ void glViewWidget::keyReleaseEvent(QKeyEvent *event)
 void glViewWidget::wheelEvent(QWheelEvent *event)
 {
 	if(!moveMode) return;
-	cameraJump -= event->delta();
+	cameraJump -= event->angleDelta().y();
 }
 
-
-void glViewWidget::initFloorMesh()
-{
-	glGenVertexArrays(1, &floorMesh.object);
-	glGenBuffers(1, &floorMesh.buffer);
-
-	glBindVertexArray(floorMesh.object);
-
-	glBindBuffer(GL_ARRAY_BUFFER, floorMesh.buffer);
-
-	/*float floor[36] = {0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,               // STILL TO DO
-					 8000.f, 0.f, 8000.f, 0.f, 0.5f, 0.f,
-					 8000.f, 0.f, -8000.f, 0.f, 0.5f, 0.f,
-					 -8000.f, 0.f, -8000.f, 0.f, 0.5f, 0.f,
-					 -8000.f, 0.f, 8000.f, 0.f, 0.5f, 0.f,
-					 8000.f, 0.f, 8000.f, 0.f, 0.5f, 0.f};*/
-
-
-	float a = 8000.f;
-	float b = 200.f;
-
-	float floor[31*6] = {-a, 0.f, +a, 0.f, 0.5f, 0.f,               // STILL TO DO
-						 -a, 0.f, +b, 0.f, 0.5f, 0.f,
-						 -b, 0.f, +a, 0.f, 0.5f, 0.f,
-						 -b, 0.f, +b, 0.f, 0.5f, 0.f,
-						 +b, 0.f, +a, 0.f, 0.5f, 0.f,
-						 +b, 0.f, +b, 0.f, 0.5f, 0.f,
-						 +a, 0.f, +a, 0.f, 0.5f, 0.f,
-						 +a, 0.f, +b, 0.f, 0.5f, 0.f,
-						 +a, 0.f, +b, 0.f, 0.5f, 0.f,
-						 +b, 0.f, +b, 0.f, 0.5f, 0.f,
-
-						 +a, 0.f, -b, 0.f, 0.5f, 0.f,
-						 +b, 0.f, -b, 0.f, 0.5f, 0.f,
-						 +a, 0.f, -a, 0.f, 0.5f, 0.f,
-						 +b, 0.f, -a, 0.f, 0.5f, 0.f,
-						 +b, 0.f, -b, 0.f, 0.5f, 0.f,
-
-						 -b, 0.f, -a, 0.f, 0.5f, 0.f,
-						 -b, 0.f, -b, 0.f, 0.5f, 0.f,
-						 -a, 0.f, -a, 0.f, 0.5f, 0.f,
-						 -a, 0.f, -b, 0.f, 0.5f, 0.f,
-						 -a, 0.f, -b, 0.f, 0.5f, 0.f,
-						 -b, 0.f, -b, 0.f, 0.5f, 0.f,
-
-						 -a, 0.f, +b, 0.f, 0.5f, 0.f,
-						 -b, 0.f, +b, 0.f, 0.5f, 0.f,
-						 -b, 0.f, +b, 0.f, 0.5f, 0.f,
-						 -b, 0.f, -b, 0.f, 0.5f, 0.f,
-						 0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
-						 +b, 0.f, -b, 0.f, 0.5f, 0.f,
-						 0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
-						 +b, 0.f, +b, 0.f, 0.5f, 0.f,
-						 0.f, 0.f, 0.f, 0.f, 0.5f, 0.f,
-						 -b, 0.f, +b, 0.f, 0.5f, 0.f
-						};
-
-	glBufferData(GL_ARRAY_BUFFER, 31*6*sizeof(float), floor, GL_STATIC_DRAW);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6*sizeof(float), 0);
-	glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6*sizeof(float), (void*)(3*sizeof(float)));
-	glEnableVertexAttribArray(0);
-	glEnableVertexAttribArray(1);
-
-
-	glGenVertexArrays(1, &skyMesh.object);
-	glGenBuffers(1, &skyMesh.buffer);
-
-	glBindVertexArray(skyMesh.object);
-
-	glBindBuffer(GL_ARRAY_BUFFER, skyMesh.buffer);
-
-	float sky[12] = {1.f, 1.f, 0.9999f,
-					 1.f, -1.f, 0.9999f,
-					 -1.f, 1.f, 0.9999f,
-					 -1.f, -1.f, 0.9999f};
-
-	glBufferData(GL_ARRAY_BUFFER, 12*sizeof(float), sky, GL_STATIC_DRAW);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), 0);
-	glEnableVertexAttribArray(0);
-	glBindVertexArray(0);
-}
-
-void glViewWidget::initTextures()
-{
-#define RASTER_SIZE (600)
-	QImage* raster = new QImage(RASTER_SIZE, RASTER_SIZE, QImage::Format_ARGB32);
-
-	for(int i = 0; i < RASTER_SIZE; ++i)
-	{
-		for(int j = 0; j < RASTER_SIZE; ++j)
-		{
-			//float col = std::min(fabs(i-RASTER_SIZE/2.f), fabs(j-RASTER_SIZE/2.f))/(RASTER_SIZE/2.f);
-			double major = std::min(fabs(i-RASTER_SIZE/2.f), fabs(j-RASTER_SIZE/2.f))/(RASTER_SIZE/2.f);
-            double minor = std::min((double)std::min(fabs(((i+(RASTER_SIZE/20))%(RASTER_SIZE/10)-(RASTER_SIZE/20.f))), fabs(((j+(RASTER_SIZE/20))%(RASTER_SIZE/10)-(RASTER_SIZE/20.f)))), 1.);
-			major = 1-major;
-            minor = 1-minor;
-			for(int k = 0; k < 9; ++k)
-			{
-				major *= major;
-				minor *= minor;
-			}
-			major = 1-major;
-			minor = 1-0.5*minor;
-			major *= 255;
-			minor *= 255;
-			double col = std::min(major, minor);
-			raster->setPixel(i, j, 0xff000000 + ((int)col<<16) + ((int)col<<8) + (int)col);
-		}
-	}
-	rasterTexture = new myTexture(*raster, 1);
-	loadGroundTexture(":/background.png");
-#ifdef Q_OS_LINUX
-	skyTexture = new myTexture(":/sky/negx.jpg", ":/sky/negy.jpg", ":/sky/negz.jpg", ":/sky/posx.jpg", ":/sky/posy.jpg", ":/sky/posz.jpg");
-#endif
-#ifdef Q_OS_WIN32
-	skyTexture = new myTexture(":/sky/negx.jpg", ":/sky/negy.jpg", ":/sky/negz.jpg", ":/sky/posx.jpg", ":/sky/posy.jpg", ":/sky/posz.jpg");
-#endif
-#ifdef Q_OS_MAC
-	skyTexture = new myTexture(":/sky/negx.jpg", ":/sky/negy.jpg", ":/sky/negz.jpg", ":/sky/posx.jpg", ":/sky/posy.jpg", ":/sky/posz.jpg");
-#endif
-	metalTexture = new myTexture(":/metal.png", 2);
-	delete raster;
-}
-
-void glViewWidget::initShaders()
-{
-#ifdef Q_OS_LINUX
-	floorShader = new myShader(":/shaders/floor.vert", ":/shaders/floor.frag");
-#endif
-#ifdef Q_OS_WIN32
-	floorShader = new myShader(":/shaders/floor.vert", ":/shaders/floor.frag");
-#endif
-#ifdef Q_OS_MAC
-	floorShader = new myShader(":/shaders/floor.vert", ":/shaders/floor.frag");
-#endif
-	floorShader->useAttribute(0, "aPosition");
-	floorShader->useAttribute(1, "aNormal");
-	floorShader->linkProgram();
-
-#ifdef Q_OS_LINUX
-	skyShader = new myShader(":/shaders/sky.vert", ":/shaders/sky.frag");
-#endif
-#ifdef Q_OS_WIN32
-	skyShader = new myShader(":/shaders/sky.vert", ":/shaders/sky.frag");
-#endif
-#ifdef Q_OS_MAC
-	skyShader = new myShader(":/shaders/sky.vert", ":/shaders/sky.frag");
-#endif
-	skyShader->useAttribute(0, "aPosition");
-	skyShader->linkProgram();
-
-#ifdef Q_OS_LINUX
-	trackShader = new myShader(":/shaders/track.vert", ":/shaders/track.frag");
-#endif
-#ifdef Q_OS_WIN32
-	trackShader = new myShader(":/shaders/track.vert", ":/shaders/track.frag");
-#endif
-#ifdef Q_OS_MAC
-	trackShader = new myShader(":/shaders/track.vert", ":/shaders/track.frag");
-#endif
-	trackShader->useAttribute(0, "aPosition");
-	trackShader->useAttribute(1, "aVel");
-	trackShader->useAttribute(2, "aRoll");
-	trackShader->useAttribute(3, "aNForce");
-	trackShader->useAttribute(4, "aLForce");
-	trackShader->useAttribute(5, "aFlex");
-	trackShader->useAttribute(6, "aselected");
-	trackShader->useAttribute(7, "aNormal");
-	trackShader->useAttribute(8, "aUv");
-	trackShader->linkProgram();
-
-	simpleShadowFb = new myFramebuffer(viewPortWidth, viewPortHeight, GL_RED, GL_RED);
-
-#ifdef Q_OS_LINUX
-	simpleSMShader = new myShader(":/shaders/simpleSM.vert", ":/shaders/simpleSM.frag");
-#endif
-#ifdef Q_OS_WIN32
-	simpleSMShader = new myShader(":/shaders/simpleSM.vert", ":/shaders/simpleSM.frag");
-#endif
-#ifdef Q_OS_MAC
-	simpleSMShader = new myShader(":/shaders/simpleSM.vert", ":/shaders/simpleSM.frag");
-#endif
-	simpleSMShader->useAttribute(0, "aPosition");
-	simpleSMShader->setOutput(0, "visibility");
-	simpleSMShader->linkProgram();
-
-	shadowVolumeFb = new myFramebuffer(viewPortWidth, viewPortHeight, GL_RED, GL_RED, true);
-	shadowVolumeFb->setClearColor(0, 0, 0);
-
-#ifdef Q_OS_LINUX
-	shadowVolumeShader = new myShader(":/shaders/shadowVolume.vert", ":/shaders/shadowVolume.frag");
-#endif
-#ifdef Q_OS_WIN32
-	shadowVolumeShader = new myShader(":/shaders/shadowVolume.vert", ":/shaders/shadowVolume.frag");
-#endif
-#ifdef Q_OS_MAC
-	shadowVolumeShader = new myShader(":/shaders/shadowVolume.vert", ":/shaders/shadowVolume.frag");
-#endif
-	shadowVolumeShader->useAttribute(0, "aPosition");
-	shadowVolumeShader->setOutput(0, "visibility");
-	shadowVolumeShader->linkProgram();
-
-	normalMapFb = new myFramebuffer(viewPortWidth, viewPortHeight, GL_RGBA16F, GL_RGBA, true);
-	normalMapFb->setClearColor(0, 0, 0);
-
-#ifdef Q_OS_LINUX
-	normalMapShader = new myShader(":/shaders/normals.vert", ":/shaders/normals.frag");
-#endif
-#ifdef Q_OS_WIN32
-	normalMapShader = new myShader(":/shaders/normals.vert", ":/shaders/normals.frag");
-#endif
-#ifdef Q_OS_MAC
-	normalMapShader = new myShader(":/shaders/normals.vert", ":/shaders/normals.frag");
-#endif
-	normalMapShader->useAttribute(0, "aPosition");
-	normalMapShader->useAttribute(7, "aNormal");
-	normalMapShader->setOutput(0, "normal");
-	normalMapShader->linkProgram();
-
-	occlusionFb = new myFramebuffer(viewPortWidth, viewPortHeight, GL_RED, GL_RED);
-	occlusionFb->setClearColor(0, 0, 0);
-
-	preDistortionFb = new myFramebuffer(viewPortWidth, viewPortHeight, GL_RGBA, GL_RGBA, true);
-	preDistortionFb->setClearColor(0, 0, 0);
-
-#ifdef Q_OS_LINUX
-	occlusionShader = new myShader(":/shaders/occlusion.vert", ":/shaders/occlusion.frag");
-#endif
-#ifdef Q_OS_WIN32
-	occlusionShader = new myShader(":/shaders/occlusion.vert", ":/shaders/occlusion.frag");
-#endif
-#ifdef Q_OS_MAC
-	occlusionShader = new myShader(":/shaders/occlusion.vert", ":/shaders/occlusion.frag");
-#endif
-	occlusionShader->useAttribute(0, "aPosition");
-	occlusionShader->setOutput(0, "visibility");
-	occlusionShader->linkProgram();
-
-#ifdef Q_OS_LINUX
-	debugShader = new myShader(":/shaders/debug.vert", ":/shaders/debug.frag");
-#endif
-#ifdef Q_OS_WIN32
-	debugShader = new myShader(":/shaders/debug.vert", ":/shaders/debug.frag");
-#endif
-#ifdef Q_OS_MAC
-	debugShader = new myShader(":/shaders/debug.vert", ":/shaders/debug.frag");
-#endif
-	debugShader->useAttribute(0, "aPosition");
-	debugShader->linkProgram();
-
-#ifdef USE_OVR
-#ifdef Q_OS_LINUX
-	oculusShader = new myShader("oculus.vert", "oculus.frag");
-#endif
-#ifdef Q_OS_WIN32
-	oculusShader = new myShader("../FVD/oculus.vert", "../FVD/oculus.frag");
-#endif
-#ifdef Q_OS_MAC
-	oculusShader = new myShader(":/shaders/oculus.vert", ":/shaders/oculus.frag");
-#endif
-	oculusShader->useAttribute(0, "aPosition");
-	oculusShader->linkProgram();
-#endif
-}
+/* ---------------------------------------------------------------------------
+ *  Camera
+ * ------------------------------------------------------------------------ */
 
 void glViewWidget::moveCamera()
 {
@@ -1363,7 +1468,6 @@ void glViewWidget::moveCamera()
 			freeFlyDir = glm::angleAxis(TO_RAD(rotateX), sign*glm::vec3(0, 1, 0))*freeFlyDir;
 			freeFlySide = glm::angleAxis(TO_RAD(rotateX), sign*glm::vec3(0, 1, 0))*freeFlySide;
 			freeFlyDir = glm::angleAxis(TO_RAD(rotateY), freeFlySide)*freeFlyDir;
-			//freeFlyDir = glm::vec3(glm::rotate(, glm::cross(freeFlyDir, glm::vec3(0.f, 1.f, 0.f))) * glm::vec4(freeFlyDir, 0.f));
 		}
 		this->cursor().setPos(mousePos);
 	}
@@ -1373,50 +1477,24 @@ void glViewWidget::moveCamera()
 		freeFlyPos += 0.3f*cameraBoost*(cameraMov.x - cameraMov.z)*freeFlyDir - 0.3f*cameraBoost*(cameraMov.y - cameraMov.w)*glm::normalize(glm::cross(freeFlyDir, glm::vec3(0.f, 1.f, 0.f)));
 		freeFlyPos += 0.01f*cameraJump * cameraBoost * glm::cross(freeFlyDir, glm::normalize(glm::cross(freeFlyDir, glm::vec3(0.f, 1.f, 0.f))));
 	}
-#ifdef USE_OVR
-	Quatf bla;
-	if(sensFusion)
-	{
-		bla = sensFusion->GetOrientation();
-	}
-
-	bla.GetEulerAngles<Axis_Y, Axis_X, Axis_Z>(&headPos.z, &headPos.y, &headPos.x);
-#endif
 	cameraJump = 0;
 }
 
 void glViewWidget::buildMatrices(float offset)
 {
-	float scew = 0;//offset*FNEAR/screenDist;
 	float side = tan(fov*F_PI/360.)*(FNEAR);
 	glm::mat4 anchorBase;
-	if(riftMode/* && gloParent->isFullScreen()*/)
-	{
-		//Matrix4f bla = Matrix4f::PerspectiveRH(2*atan(vScreenSize/(2*fEyeToScreen)), viewPortWidth/(2.f*viewPortHeight), FNEAR, FFAR);
-		float fov = OCULUS_SCALE*vScreenSize/(2*fEyeToScreen);
-		float aspect = viewPortWidth/(2.f*viewPortHeight);
-		ProjectionMatrix = glm::frustum(-aspect*fov*FNEAR, aspect*fov*FNEAR, -fov*FNEAR, fov*FNEAR, FNEAR, FFAR);
 
-		float h = (offset/fabs(offset)) *(hScreenSize - lensSep*2.f)/hScreenSize;
-		if(h != h) h = 0.f;
-		ProjectionMatrix = glm::translate(glm::vec3(h, 0.f, 0.f)) * ProjectionMatrix;
-	}
-	else
-	{
-		ProjectionMatrix = glm::frustum(-side+scew, side+scew, -(float)viewPortHeight/viewPortWidth*side, (float)viewPortHeight/viewPortWidth*side, FNEAR, FFAR);
-	}
+	// clipSpaceCorr maps OpenGL clip space to the backend's (Vulkan: y down, depth 0..1)
+	ProjectionMatrix = clipSpaceCorr * glm::frustum(-side, side, -(float)viewPortHeight/viewPortWidth*side, (float)viewPortHeight/viewPortWidth*side, FNEAR, FFAR);
+
 	if(povMode)
 	{
 		anchorBase = glm::translate(gloParent->curTrack()->startPos) * glm::rotate(TO_RAD(gloParent->curTrack()->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
 		glm::vec3 pos = povNode->vRelPos(gloParent->curTrack()->povPos.y, gloParent->curTrack()->povPos.x);
 		glm::vec3 direction = povNode->vDirHeart(gloParent->curTrack()->fHeart);
-		glm::vec3 front = direction;
 		glm::vec3 side = povNode->vLatHeart(gloParent->curTrack()->fHeart);
-		glm::vec3 down = glm::cross(front, side);
-		direction = glm::angleAxis((float)(-headPos.z), down) * glm::angleAxis((float)(headPos.y*180.f/F_PI), side) * direction;
-		side = glm::angleAxis((float)(-headPos.z), down) * side;
-		down = glm::cross(direction, side);
-		down = glm::angleAxis((float)(-headPos.x), direction) * down;
+		glm::vec3 down = glm::cross(direction, side);
 
 		ModelMatrix = glm::lookAt(glm::vec3(anchorBase * glm::vec4(pos, 1.f)), glm::vec3(anchorBase * glm::vec4(pos+direction, 1.f)), -glm::vec3(anchorBase * glm::vec4(down, 0.f)));
 		cameraPos = glm::vec3(anchorBase * glm::vec4(pos, 1.f));
@@ -1428,7 +1506,6 @@ void glViewWidget::buildMatrices(float offset)
 		glm::vec3 pos = cameraPos + offset*freeFlySide;
 
 		ModelMatrix = glm::lookAt(pos, pos+freeFlyDir, glm::cross(freeFlySide, freeFlyDir));
-		ProjectionModelMatrix = ProjectionMatrix*ModelMatrix;
 	}
 
 	ProjectionModelMatrix = ProjectionMatrix*ModelMatrix;
@@ -1444,301 +1521,4 @@ void glViewWidget::updateLoD()
 	curTrack = (curTrack+1)%trackList.size();
 	trackList[curTrack]->mMesh->createIndices();
 	return;
-}
-
-void glViewWidget::legacyDrawFloor()
-{
-	glColor4f(0.7f, 0.7f, 0.7f, 1.f);
-	glBegin(GL_POLYGON);
-	glVertex3f(-220.f, -1.f, -220.f);
-	glVertex3f(220.f, -1.f, -220.f);
-	glVertex3f(220.f, -1.f, 220.f);
-	glVertex3f(-220.f, -1.f, 220.f);
-	glEnd();
-
-	glColor4f(0.3f, 0.3f, 0.3f, 0.3f);
-
-
-	if(!gloParent->mOptions->drawGrid) return;
-	for(int i = -210; i <= 210; i+=10)
-	{
-		glBegin(GL_LINES);
-		glVertex3f((float)i, 0.0, -220.0);
-		glVertex3f((float)i, 0.0, 220.0);
-		glEnd();
-		glBegin(GL_LINES);
-		glVertex3f(-220.0, 0.0, (float)i);
-		glVertex3f(220.0, 0.0, (float)i);
-		glEnd();
-	}
-
-}
-
-void glViewWidget::legacyDrawTrack(trackHandler *_track)
-{
-	if(_track->trackData->drawHeartline == 2) return;
-
-	track* myTrack = _track->trackData;
-	glm::mat4 anchorBase = glm::translate(myTrack->startPos) * glm::rotate(TO_RAD(myTrack->startYaw-90.f), glm::vec3(0.f, 1.f, 0.f));
-	glm::vec4 curPos;
-
-	float meshQuality;
-	switch(gloParent->mOptions->meshQuality)
-	{
-	case 0:
-		meshQuality = 1;
-		break;
-	case 1:
-		meshQuality = 2;
-		break;
-	case 2:
-		meshQuality = 4;
-		break;
-	case 3:
-		meshQuality = 6;
-		break;
-	}
-	float minNodeDist = 12.f/(meshQuality), maxNodeDist = 0.3f/(meshQuality);    // minimal and maximal distance between nodes
-	float angleNodeDist = 6.f/(meshQuality);                     // after x degrees difference force a new node
-
-	// Spine
-	float fSpine = myTrack->fHeart < 0 ? -0.3f : 0.3f;
-	for(int i = 0; i < myTrack->lSections.size(); i++)
-	{
-		section* curSection = myTrack->lSections[i];
-		if(curSection == myTrack->activeSection)
-		{
-			glColor3f(_track->trackColors[1].red()/255.f, _track->trackColors[1].green()/255.f , _track->trackColors[1].blue()/255.f);
-		}
-		else
-		{
-			glColor3f(_track->trackColors[0].red()/255.f, _track->trackColors[0].green()/255.f , _track->trackColors[0].blue()/255.f);
-		}
-		glBegin(GL_LINE_STRIP);
-		for(int j = 0; j < curSection->lNodes.size(); ++j)
-		{
-			float distFromLastNode = 1.f;
-			float angle = curSection->lNodes[j].fFlexion();
-			angle /= angleNodeDist;
-			angle = std::min(std::max(1.f/minNodeDist, angle), 1.f/maxNodeDist);
-			angle *= curSection->lNodes[j].fDistFromLast;;
-			distFromLastNode += angle;
-			if(distFromLastNode >= 1.f || j == curSection->lNodes.size()-1)
-			{
-				if(distFromLastNode >= 1.f)
-				{
-					distFromLastNode -= 1.f;
-				}
-				else
-				{
-					distFromLastNode = 0.f;
-				}
-
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart+fSpine), 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-			}
-		}
-		int end = curSection->lNodes.size()-1;
-		curPos = anchorBase * glm::vec4(curSection->lNodes[end].vPosHeart(myTrack->fHeart+fSpine), 1.f);
-		glVertex3f(curPos.x, curPos.y, curPos.z);
-		glEnd();
-	}
-
-	// Shadow
-	glColor3f(0.0f, 0.0f , 0.0f);
-	for(int i = 0; i < myTrack->lSections.size(); i++)
-	{
-		section* curSection = myTrack->lSections[i];
-		glBegin(GL_LINE_STRIP);
-		for(int j = 0; j < curSection->lNodes.size(); ++j)
-		{
-			float distFromLastNode = 1.f;
-			float angle = curSection->lNodes[j].fFlexion();
-			angle /= angleNodeDist;
-			angle = std::min(std::max(1.f/minNodeDist, angle), 1.f/maxNodeDist);
-			angle *= curSection->lNodes[j].fDistFromLast;;
-			distFromLastNode += angle;
-			if(distFromLastNode >= 1.f || j == curSection->lNodes.size()-1)
-			{
-				if(distFromLastNode >= 1.f)
-				{
-					distFromLastNode -= 1.f;
-				}
-				else
-				{
-					distFromLastNode = 0.f;
-				}
-
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart+fSpine), 1.f);
-				glVertex3f(curPos.x, 0.f, curPos.z);
-			}
-		}
-		int end = curSection->lNodes.size()-1;
-		curPos = anchorBase * glm::vec4(curSection->lNodes[end].vPosHeart(myTrack->fHeart+fSpine), 1.f);
-		glVertex3f(curPos.x, 0.f, curPos.z);
-		glEnd();
-	}
-
-
-	// right Track
-	for(int i = 0; i < myTrack->lSections.size(); i++)
-	{
-		section* curSection = myTrack->lSections[i];
-		if(curSection == myTrack->activeSection)
-		{
-			glColor3f(_track->trackColors[1].red()/255.f, _track->trackColors[1].green()/255.f , _track->trackColors[1].blue()/255.f);
-		}
-		else
-		{
-			glColor3f(_track->trackColors[0].red()/255.f, _track->trackColors[0].green()/255.f , _track->trackColors[0].blue()/255.f);
-		}
-		glBegin(GL_LINE_STRIP);
-		for(int j = 0; j < curSection->lNodes.size(); ++j)
-		{
-			float distFromLastNode = 1.f;
-			float angle = curSection->lNodes[j].fFlexion();
-			angle /= angleNodeDist;
-			angle = std::min(std::max(1.f/minNodeDist, angle), 1.f/maxNodeDist);
-			angle *= curSection->lNodes[j].fDistFromLast;;
-			distFromLastNode += angle;
-			if(distFromLastNode >= 1.f || j == curSection->lNodes.size()-1)
-			{
-				if(distFromLastNode >= 1.f)
-				{
-					distFromLastNode -= 1.f;
-				}
-				else
-				{
-					distFromLastNode = 0.f;
-				}
-
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart)+curSection->lNodes[j].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-			}
-		}
-		int end = curSection->lNodes.size()-1;
-		curPos = anchorBase * glm::vec4(curSection->lNodes[end].vPosHeart(myTrack->fHeart)+curSection->lNodes[end].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-		glVertex3f(curPos.x, curPos.y, curPos.z);
-		glEnd();
-	}
-
-
-
-	// left Track
-	for(int i = 0; i < myTrack->lSections.size(); i++)
-	{
-		section* curSection = myTrack->lSections[i];
-		if(curSection == myTrack->activeSection)
-		{
-			glColor3f(_track->trackColors[1].red()/255.f, _track->trackColors[1].green()/255.f , _track->trackColors[1].blue()/255.f);
-		}
-		else
-		{
-			glColor3f(_track->trackColors[0].red()/255.f, _track->trackColors[0].green()/255.f , _track->trackColors[0].blue()/255.f);
-		}
-		glBegin(GL_LINE_STRIP);
-		for(int j = 0; j < curSection->lNodes.size(); ++j)
-		{
-			float distFromLastNode = 1.f;
-			float angle = curSection->lNodes[j].fFlexion();
-			angle /= angleNodeDist;
-			angle = std::min(std::max(1.f/minNodeDist, angle), 1.f/maxNodeDist);
-			angle *= curSection->lNodes[j].fDistFromLast;;
-			distFromLastNode += angle;
-			if(distFromLastNode >= 1.f || j == curSection->lNodes.size()-1)
-			{
-				if(distFromLastNode >= 1.f)
-				{
-					distFromLastNode -= 1.f;
-				}
-				else
-				{
-					distFromLastNode = 0.f;
-				}
-
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart)-curSection->lNodes[j].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-			}
-		}
-		int end = curSection->lNodes.size()-1;
-		curPos = anchorBase * glm::vec4(curSection->lNodes[end].vPosHeart(myTrack->fHeart)-curSection->lNodes[end].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-		glVertex3f(curPos.x, curPos.y, curPos.z);
-		glEnd();
-	}
-
-
-	float distFromLastX = 0.0;
-	// crossties
-	for(int i = 0; i < myTrack->lSections.size(); i++)
-	{
-		section* curSection = myTrack->lSections[i];
-		if(curSection == myTrack->activeSection)
-		{
-			glColor3f(_track->trackColors[1].red()/255.f, _track->trackColors[1].green()/255.f , _track->trackColors[1].blue()/255.f);
-		}
-		else
-		{
-			glColor3f(_track->trackColors[0].red()/255.f, _track->trackColors[0].green()/255.f , _track->trackColors[0].blue()/255.f);
-		}
-		for(int j = 0; j < curSection->lNodes.size(); j++)
-		{
-			distFromLastX += curSection->lNodes[j].fDistFromLast;
-			if(distFromLastX >= 1.0f)
-			{
-				distFromLastX -= 1.0f;
-				glBegin(GL_LINE_STRIP);
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart)-curSection->lNodes[j].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart+fSpine), 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-				curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPosHeart(myTrack->fHeart)+curSection->lNodes[j].vLatHeart(myTrack->fHeart)*0.5f, 1.f);
-				glVertex3f(curPos.x, curPos.y, curPos.z);
-				glEnd();
-			}
-		}
-	}
-
-	if(_track->trackData->drawHeartline != 1)
-	{
-		for(int i = 0; i < myTrack->lSections.size(); i++)
-		{
-			section* curSection = myTrack->lSections[i];
-			if(curSection == myTrack->activeSection)
-			{
-				glColor3f(1.0f, 1.0f , 1.0f);
-			}
-			else
-			{
-				glColor3f(0.9f, 0.9f , 0.0f);
-			}
-			glBegin(GL_LINE_STRIP);
-			for(int j = 0; j < curSection->lNodes.size(); ++j)
-			{
-				float distFromLastNode = 1.f;
-				float angle = curSection->lNodes[j].fFlexion();
-				angle /= angleNodeDist;
-				angle = std::min(std::max(1.f/minNodeDist, angle), 1.f/maxNodeDist);
-				angle *= curSection->lNodes[j].fDistFromLast;;
-				distFromLastNode += angle;
-				if(distFromLastNode >= 1.f || j == curSection->lNodes.size()-1)
-				{
-					if(distFromLastNode >= 1.f)
-					{
-						distFromLastNode -= 1.f;
-					}
-					else
-					{
-						distFromLastNode = 0.f;
-					}
-
-					curPos = anchorBase * glm::vec4(curSection->lNodes[j].vPos, 1.f);
-					glVertex3f(curPos.x, curPos.y, curPos.z);
-				}
-			}
-			int end = curSection->lNodes.size()-1;
-			curPos = anchorBase * glm::vec4(curSection->lNodes[end].vPos, 1.f);
-			glVertex3f(curPos.x, curPos.y, curPos.z);
-			glEnd();
-		}
-	}
 }

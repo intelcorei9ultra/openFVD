@@ -75,15 +75,6 @@ int main(int argc, char *argv[])
     fclose(log);
 #endif
 
-#ifdef Q_OS_MAC
-    QGLFormat fmt;
-    fmt.setProfile(QGLFormat::CoreProfile);
-    fmt.setVersion(3,2);
-    fmt.setSampleBuffers(true);
-    fmt.setSamples(4);
-    QGLFormat::setDefaultFormat(fmt);
-#endif
-
     MainWindow w;
     w.show();
     if(argc == 2) {

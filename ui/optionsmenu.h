@@ -39,6 +39,7 @@ enum eMeasures
 };
 
 class QColorDialog;
+class QComboBox;
 
 namespace Ui {
 class optionsMenu;
@@ -76,8 +77,15 @@ public:
 
     bool drawGrid;
     QColor backgroundColor;
+    int theme;
+
+protected:
+    void showEvent(QShowEvent* event) override;
 
 private slots:
+    void onThemeBox_currentIndexChanged(int index);
+    void onRejected();
+
     void on_rollColor0_clicked();
     void on_rollColor1_clicked();
     void on_rollColor2_clicked();
@@ -147,6 +155,8 @@ private:
     QString optionsFile;
 
     bool phantomChanges;
+    int themeOnOpen;
+    QComboBox* themeBox;
 };
 
 #endif // OPTIONSMENU_H

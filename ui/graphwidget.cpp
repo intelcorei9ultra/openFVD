@@ -61,12 +61,7 @@ graphWidget::graphWidget(QWidget *parent, trackHandler* _track) :
     yAxes[2]->setLabel(QString("Pitch"));
     yAxes[3]->setLabel(QString("Yaw"));
 
-    ui->plotter->xAxis->grid()->setPen(QPen(QColor(220, 220, 220), 1, Qt::DotLine));
-    ui->plotter->xAxis->grid()->setZeroLinePen(QPen(QPen(QColor(220, 220, 220), 1)));
-    for(int i = 0; i < 4; ++i) {
-        yAxes[i]->grid()->setPen(QPen(QColor(220, 220, 220), 1, Qt::DotLine));
-        yAxes[i]->grid()->setZeroLinePen(QPen(QPen(QColor(220, 220, 220), 1)));
-    }
+    applyPlotTheme();
 
     pGraphList.append(new graphHandler(ui->selTree->topLevelItem(1)->child(0)->child(0), banking, selTrack, yAxes[0], gloParent->mOptions->rollColor));
     pGraphList.append(new graphHandler(ui->selTree->topLevelItem(1)->child(0)->child(1), rollSpeed, selTrack, yAxes[0], gloParent->mOptions->rollColor));
@@ -511,6 +506,48 @@ void graphWidget::on_plotter_customContextMenuRequested(const QPoint &pos)
     }
 
     menu->popup(ui->plotter->mapToGlobal(pos));
+}
+
+// Colors the plot background, axes, labels and grid from the current palette,
+// so the graph panel follows the GUI theme (including the OS light/dark mode).
+void graphWidget::applyPlotTheme()
+{
+    const QPalette pal = palette();
+    const QColor background = pal.color(QPalette::Base);
+    const QColor foreground = pal.color(QPalette::Text);
+    const auto blend = [&](float t) {
+        return QColor::fromRgbF(background.redF()   + (foreground.redF()   - background.redF())   * t,
+                                background.greenF() + (foreground.greenF() - background.greenF()) * t,
+                                background.blueF()  + (foreground.blueF()  - background.blueF())  * t);
+    };
+    const QColor gridColor = blend(0.14f);
+    const QColor zeroColor = blend(0.3f);
+
+    ui->plotter->setBackground(QBrush(background));
+
+    QList<QCPAxis*> axes = { ui->plotter->xAxis, ui->plotter->xAxis2 };
+    for(int i = 0; i < 4; ++i) axes.append(yAxes[i]);
+    for(QCPAxis* axis : axes) {
+        axis->setBasePen(QPen(foreground, 1));
+        axis->setTickPen(QPen(foreground, 1));
+        axis->setSubTickPen(QPen(foreground, 1));
+        axis->setTickLabelColor(foreground);
+        axis->setLabelColor(foreground);
+        axis->grid()->setPen(QPen(gridColor, 1, Qt::DotLine));
+        axis->grid()->setZeroLinePen(QPen(zeroColor, 1));
+    }
+
+    ui->plotter->legend->setBrush(QBrush(background));
+    ui->plotter->legend->setTextColor(foreground);
+    ui->plotter->legend->setBorderPen(QPen(foreground));
+
+    ui->plotter->replot();
+}
+
+void graphWidget::changeEvent(QEvent* event)
+{
+    if(event->type() == QEvent::PaletteChange) applyPlotTheme();
+    QWidget::changeEvent(event);
 }
 
 void graphWidget::keyPressEvent(QKeyEvent* event) {

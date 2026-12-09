@@ -40,11 +40,10 @@ trackHandler::trackHandler(QString _name, int _id)
     listItem->setTextAlignment(0, Qt::AlignHCenter | Qt::AlignVCenter);
     listItem->setText(1, trackData->name);
     listItem->setCheckState(2, Qt::Checked);
+    // No explicit palette: these follow the application palette (GUI theme).
     graphWidgetItem = new graphWidget(NULL, this);
-    graphWidgetItem->setPalette(gloParent->palette());
     graphWidgetItem->hide();
     trackWidgetItem = new trackWidget(NULL, this);
-    trackWidgetItem->setPalette(gloParent->palette());
     trackWidgetItem->hide();
 
     tabId = -1;

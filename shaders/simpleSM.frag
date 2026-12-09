@@ -1,9 +1,10 @@
-#version 130
+#version 440
 
-in vec4 pos;
-out vec4 visibility;
+layout(location = 0) in vec4 pos;
+
+layout(location = 0) out vec4 visibility;
 
 void main(void)
 {
-    visibility = clamp(vec4(-pos.y, -pos.y, -pos.y, 1), 0, 1);
+    visibility = clamp(vec4(-pos.y, -pos.y, -pos.y, 1.), 0., 1.);
 }

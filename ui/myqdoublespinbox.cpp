@@ -47,7 +47,7 @@ void myQDoubleSpinBox::stepBy(int steps)
 void myQDoubleSpinBox::wheelEvent(QWheelEvent *event)
 {
     if (event->modifiers().testFlag(Qt::ControlModifier)) {
-        stepBy(event->delta()/120);
+        stepBy(event->angleDelta().y()/120);
     } else {
        QDoubleSpinBox::wheelEvent(event);
     }

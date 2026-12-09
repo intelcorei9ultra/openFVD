@@ -20,19 +20,30 @@
 
 
 # DEPENDENCIES
-# 
-# QT (tested with 5.4.0)
-# glew (for Windows and Linux builds only)
+#
+# QT 6.7 or newer, with the Qt Shader Tools module
+#    The 3D view renders with Vulkan through QRhiWidget. It needs a Vulkan
+#    driver at runtime; macOS (no native Vulkan) has no 3D view for now.
 # glm (tested with 0.9.5.1-1)
 # lib3ds
+# cgltf 1.15 (bundled in 3rdparty/cgltf, MIT) for custom track style meshes
 
-CONFIG	+= qt
-QT       += core gui widgets printsupport opengl
+!versionAtLeast(QT_VERSION, 6.7.0) {
+    error("FVD++ needs Qt 6.7 or newer (QRhiWidget)")
+}
+
+CONFIG	+= qt c++17
+QT       += core gui widgets printsupport shadertools
+# QRhi and QShaderBaker headers (rhi/*.h) are only on the include path via the
+# -private modules, as documented for qmake builds.
+QT       += gui-private shadertools-private
 
 #CONFIG += exceptions \
 #          rtti
 
 TARGET = FVD
+
+INCLUDEPATH += "./3rdparty/cgltf/"
 TEMPLATE = app
 
 SOURCES += main.cpp\
@@ -54,11 +65,9 @@ SOURCES += main.cpp\
     core/mnode.cpp \
     core/function.cpp \
     core/exportfuncs.cpp \
+    core/trackstyle.cpp \
     osx/common.cpp \
     renderer/trackmesh.cpp \
-    renderer/mytexture.cpp \
-    renderer/myshader.cpp \
-    renderer/myframebuffer.cpp \
     renderer/glviewwidget.cpp \
     ui/transitionwidget.cpp \
     ui/trackwidget.cpp \
@@ -67,6 +76,7 @@ SOURCES += main.cpp\
     ui/qcustomplot.cpp \
     ui/projectwidget.cpp \
     ui/optionsmenu.cpp \
+    ui/theme.cpp \
     ui/objectexporter.cpp \
     ui/mytreewidget.cpp \
     ui/myqdoublespinbox.cpp \
@@ -97,11 +107,10 @@ HEADERS  += core/undohandler.h \
     core/mnode.h \
     core/function.h \
     core/exportfuncs.h \
+    core/trackstyle.h \
+    3rdparty/cgltf/cgltf.h \
     osx/common.h \
     renderer/trackmesh.h \
-    renderer/mytexture.h \
-    renderer/myshader.h \
-    renderer/myframebuffer.h \
     renderer/glviewwidget.h \
     ui/transitionwidget.h \
     ui/trackwidget.h \
@@ -110,6 +119,7 @@ HEADERS  += core/undohandler.h \
     ui/qcustomplot.h \
     ui/projectwidget.h \
     ui/optionsmenu.h \
+    ui/theme.h \
     ui/objectexporter.h \
     ui/mytreewidget.h \
     ui/myqdoublespinbox.h \
@@ -141,27 +151,18 @@ FORMS    += ui/transitionwidget.ui \
     INCLUDEPATH += "./renderer/"
     INCLUDEPATH += "./core/"
 
-	INCLUDEPATH += "C:\Development\Libraries\glew-1.12.0\include" # path-to-glew/include
 	INCLUDEPATH += "C:\Development\Libraries\glm" #path-to-glm"
 	INCLUDEPATH += "C:\Development\Libraries\lib3ds-20080909\src" #path-to-lib3ds
 
     RC_FILE = winicon.rc
 
-    LIBS += -lOpenGL32
-    LIBS += -lGlU32
-	LIBS += "C:\Development\Libraries\glew-1.12.0\lib\Release\x64\glew32.lib" #path-to-glew\lib\Release\Win32\glew32.lib
-	LIBS += "C:\Development\Libraries\glew-1.12.0\bin\Release\x64\glew32.dll" #path-to-glew\bin\Release\Win32\glew32.dll
-	LIBS += "C:\Development\Libraries\lib3ds-20080909\build-lib3ds-64Bit-Release\release\lib3ds.dll" #path-to-glew\bin\Release\Win32\glew32.dll
+	LIBS += "C:\Development\Libraries\lib3ds-20080909\build-lib3ds-64Bit-Release\release\lib3ds.dll" #path-to-lib3ds\lib3ds.dll
 }
 
 unix:!macx {
     INCLUDEPATH += "./ui/"
     INCLUDEPATH += "./renderer/"
     INCLUDEPATH += "./core/"
-
-    LIBS += -lGL
-    LIBS += -lGLU
-    LIBS += -lGLEW
 
     LIBS += -lX11
     LIBS += -L /usr/local/lib/
@@ -182,8 +183,6 @@ macx {
     LIBS += -L /usr/local/lib/
     LIBS += -l3ds
 
-    QMAKE_CFLAGS_X86_64 += -mmacosx-version-min=10.6
-    QMAKE_CXXFLAGS_X86_64 = $$QMAKE_CFLAGS_X86_64
     QMAKE_CXXFLAGS_RELEASE += -O2
 
     OBJECTIVE_SOURCES += \
@@ -201,7 +200,8 @@ macx {
 }
 
 RESOURCES += \
-    resources.qrc
+    resources.qrc \
+    track_styles.qrc
 
 OTHER_FILES += \
     winicon.rc \
@@ -216,16 +216,13 @@ OTHER_FILES += \
     shaders/simpleSM.frag \
     shaders/shadowVolume.vert \
     shaders/shadowVolume.frag \
-    shaders/oculus.vert \
-    shaders/oculus.frag \
     shaders/occlusion.vert \
     shaders/occlusion.frag \
     shaders/normals.frag \
     shaders/metal.dat \
     shaders/floor.vert \
     shaders/floor.frag \
-    shaders/debug.vert \
-    shaders/debug.frag \
+    shaders/style.vert \
     metalnormals.png \
     readme.txt \
     sky/negx.jpg \

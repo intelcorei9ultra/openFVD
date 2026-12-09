@@ -1,13 +1,11 @@
-#version 130
+#version 440
 
-in vec4 bPosition;
-in vec3 bNormal;
-in vec4 screenPos;
+layout(location = 0) in vec4 bPosition;
+layout(location = 1) in vec3 bNormal;
 
-out vec4 normal;
+layout(location = 0) out vec4 normal;
 
 void main(void)
 {
-   normal = vec4(bNormal, length(bPosition));//screenPos.z*0.1);
-   // oFragColor = vec4(visible, visible, visible, 1);
+    normal = vec4(bNormal, length(bPosition));
 }
