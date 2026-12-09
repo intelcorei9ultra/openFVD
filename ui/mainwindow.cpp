@@ -35,6 +35,14 @@
 #include <QFileDialog>
 #include <QCloseEvent>
 #include "objectexporter.h"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLockFile>
+#include <QPushButton>
+#include <QStandardPaths>
 
 MainWindow* gloParent;
 glViewWidget* glView;
@@ -114,6 +122,14 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(timer, SIGNAL(timeout()), this, SLOT(showCurInfoPanel()));
 	timer->start(10);
 
+    // Work without a file name is autosaved to a per-instance file; the lock
+    // tells later instances whether that file belongs to a running FVD++.
+    QDir().mkpath(autosaveDir());
+    const QString autosaveBase = autosaveDir() + QString("/untitled-%1").arg(QCoreApplication::applicationPid());
+    untitledAutosavePath = autosaveBase + ".fvd";
+    autosaveLock = new QLockFile(autosaveBase + ".lock");
+    autosaveLock->tryLock(0);
+
     QTimer *autosave = new QTimer(this);
     connect(autosave, SIGNAL(timeout()), this, SLOT(doAutoSave()));
     autosave->start(1000*60);
@@ -124,10 +140,212 @@ MainWindow::MainWindow(QWidget *parent) :
     // initializes lazily on its first frame (and not at all without Vulkan),
     // so set up the project here.
     initProject();
+    markSaved();
+
+    // After main() has opened a file from the command line.
+    QTimer::singleShot(0, this, SLOT(offerRecovery()));
+}
+
+/* ---------------------------------------------------------------------------
+ *  Unsaved work
+ * ------------------------------------------------------------------------ */
+
+QString MainWindow::autosaveDir() const
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/autosave";
+}
+
+void MainWindow::updateTitle()
+{
+    setWindowTitle(currentFileName.isEmpty() ? QString("FVD++ - unsaved Work") : QString("FVD++ - " + currentFileName));
+}
+
+bool MainWindow::writeProjectTo(const QString& fileName, QString* message)
+{
+    // Write next to the target first, so a failed save never destroys the
+    // previous file.
+    const QString temp = fileName + ".saving";
+    saver gott(temp, ui->projectTab, this);
+    const QString output = gott.doSave();
+    if(message) *message = output;
+    if(output.startsWith("Error") || !QFile::exists(temp)) {
+        QFile::remove(temp);
+        return false;
+    }
+    QFile::remove(fileName);
+    if(!QFile::rename(temp, fileName)) {
+        if(message) *message = QString("Error: could not write ") + fileName;
+        return false;
+    }
+    return true;
+}
+
+// Hash of the project as it would be saved. Comparing it is how FVD++ knows
+// whether there is unsaved work, whatever was edited.
+QByteArray MainWindow::projectFingerprint()
+{
+    const QString temp = autosaveDir() + QString("/state-%1.tmp").arg(QCoreApplication::applicationPid());
+    {
+        saver gott(temp, ui->projectTab, this);
+        gott.doSave();
+    }
+    QFile file(temp);
+    QByteArray hash;
+    if(file.open(QIODevice::ReadOnly)) {
+        hash = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha1);
+        file.close();
+    }
+    file.remove();
+    return hash;
+}
+
+bool MainWindow::isModified()
+{
+    return projectFingerprint() != savedFingerprint;
+}
+
+void MainWindow::markSaved()
+{
+    savedFingerprint = projectFingerprint();
+    autosavedFingerprint = savedFingerprint;
+    removeUntitledAutosave();
+    updateTitle();
+}
+
+void MainWindow::removeUntitledAutosave()
+{
+    QFile::remove(untitledAutosavePath);
+}
+
+void MainWindow::doAutoSave()
+{
+    const QByteArray current = projectFingerprint();
+    if(current == autosavedFingerprint) return;
+    autosavedFingerprint = current;
+
+    if(current == savedFingerprint) {   // back to the saved state
+        removeUntitledAutosave();
+        return;
+    }
+    if(currentFileName.isEmpty()) {
+        if(writeProjectTo(untitledAutosavePath)) {
+            showMessage(QString("Autosaved unsaved work to ").append(QDir::toNativeSeparators(untitledAutosavePath)));
+        }
+    } else {
+        backupSave();
+    }
+}
+
+// Before the project is closed or replaced. Work with a file name is saved
+// to it; new work asks. Returns false if the user cancelled.
+bool MainWindow::maybeSave()
+{
+    if(!isModified()) {
+        return true;
+    }
+
+    if(!currentFileName.isEmpty()) {
+        QString output;
+        if(writeProjectTo(currentFileName, &output)) {
+            markSaved();
+            return true;
+        }
+        QMessageBox mb(this);
+        mb.setIcon(QMessageBox::Warning);
+        mb.setWindowTitle(tr("Application"));
+        mb.setText(tr("Your changes could not be saved to %1.").arg(QDir::toNativeSeparators(currentFileName)));
+        mb.setInformativeText(output);
+        QPushButton* saveAs = mb.addButton(tr("Save As..."), QMessageBox::AcceptRole);
+        mb.addButton(tr("Don't Save"), QMessageBox::DestructiveRole);
+        QPushButton* cancel = mb.addButton(QMessageBox::Cancel);
+        mb.setDefaultButton(saveAs);
+        mb.exec();
+        if(mb.clickedButton() == cancel) return false;
+        if(mb.clickedButton() == saveAs) {
+            on_actionSave_As_triggered();
+            return !isModified();
+        }
+        return true;
+    }
+
+    QMessageBox mb(this);
+    mb.setIcon(QMessageBox::Warning);
+    mb.setWindowTitle(tr("Application"));
+    mb.setText(tr("Your work has not been saved yet."));
+    mb.setInformativeText(tr("Do you want to save it?"));
+    mb.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    mb.setDefaultButton(QMessageBox::Save);
+    const int ret = mb.exec();
+    if(ret == QMessageBox::Cancel) return false;
+    if(ret == QMessageBox::Save) {
+        on_actionSave_As_triggered();
+        return !currentFileName.isEmpty() && !isModified();
+    }
+    return true;
+}
+
+// Untitled work left behind by an FVD++ that did not close normally.
+void MainWindow::offerRecovery()
+{
+    QFileInfoList candidates = QDir(autosaveDir()).entryInfoList({ "untitled-*.fvd" }, QDir::Files, QDir::Time);
+    for(const QFileInfo& info : candidates) {
+        if(info.absoluteFilePath() == QFileInfo(untitledAutosavePath).absoluteFilePath()) continue;
+
+        // Only take files whose instance is gone (its lock is free or stale).
+        QLockFile lock(info.absolutePath() + "/" + info.completeBaseName() + ".lock");
+        lock.setStaleLockTime(0);
+        if(!lock.tryLock(0)) continue;
+
+        QMessageBox mb(this);
+        mb.setIcon(QMessageBox::Question);
+        mb.setWindowTitle(tr("Recover unsaved work"));
+        mb.setText(tr("FVD++ found unsaved work from %1 that was not closed normally.")
+                   .arg(QLocale().toString(info.lastModified(), QLocale::ShortFormat)));
+        mb.setInformativeText(tr("Do you want to restore it?"));
+        QPushButton* restore = mb.addButton(tr("Restore"), QMessageBox::AcceptRole);
+        QPushButton* discard = mb.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+        mb.addButton(tr("Later"), QMessageBox::RejectRole);
+        mb.setDefaultButton(restore);
+        mb.exec();
+
+        if(mb.clickedButton() == restore) {
+            if(!maybeSave()) {
+                lock.unlock();
+                return;
+            }
+            saver gott(info.absoluteFilePath(), ui->projectTab, this);
+            const QString output = gott.doLoad();
+            glView->paintMode = true;
+            if(output.contains("Error:")) {
+                showMessage(QString("Could not restore: ").append(output));
+                currentFileName.clear();
+                ui->projectTab->init();
+                markSaved();
+            } else {
+                currentFileName.clear();
+                markSaved();
+                // Still unsaved: keep it protected by this instance's autosave.
+                savedFingerprint.clear();
+                autosavedFingerprint.clear();
+                QFile::remove(untitledAutosavePath);
+                QFile::rename(info.absoluteFilePath(), untitledAutosavePath);
+                updateTitle();
+                showMessage("Restored unsaved work. Use Save As to keep it.");
+            }
+        } else if(mb.clickedButton() == discard) {
+            QFile::remove(info.absoluteFilePath());
+        } else {
+            lock.unlock();
+            continue;   // keep it for next time
+        }
+        lock.unlock();  // also removes the lock file
+        return;         // one at a time
+    }
 }
 
 MainWindow::~MainWindow()
 {
+    delete autosaveLock;
     delete ui;
     exit(0);
 }
@@ -161,9 +379,10 @@ void MainWindow::on_actionExportAs_triggered()
 
 void MainWindow::on_actionNew_triggered()
 {
+    if(!maybeSave()) return;
     currentFileName.clear();
-    this->setWindowTitle(QString("FVD++ - unsaved Work"));
     ui->projectTab->init();
+    markSaved();
 }
 
 void MainWindow::addProject(QString fileName) {
@@ -186,7 +405,7 @@ void MainWindow::loadProject(QString fileName)
         mb.exec();
 
         if(output.contains("Warning:")) currentFileName = fileName;
-        else if(output.contains("Error:")) on_actionNew_triggered();
+        else if(output.contains("Error:")) { currentFileName.clear(); ui->projectTab->init(); }
     } else {
         ui->statusBar->showMessage(output, 5000);
         currentFileName = fileName;
@@ -195,7 +414,7 @@ void MainWindow::loadProject(QString fileName)
     glView->paintMode = true;
 
     delete gott;
-    this->setWindowTitle(QString("FVD++ - " + currentFileName));
+    markSaved();
 }
 
 #ifdef Q_OS_MAC
@@ -207,6 +426,7 @@ void MainWindow::on_actionLoad_triggered()
 {
     QString fileName;
 #endif
+    if(!maybeSave()) return;
     glView->paintMode = false;
     fileName = QFileDialog::getOpenFileName(this, "open FVD Data", "", "FVD Data(*.fvd);;Backed Up FVD Data(*.bak)");
 
@@ -229,7 +449,7 @@ void MainWindow::on_actionLoad_triggered()
         mb.exec();
 
         if(output.contains("Warning:")) currentFileName = fileName;
-        else if(output.contains("Error:")) on_actionNew_triggered();
+        else if(output.contains("Error:")) { currentFileName.clear(); ui->projectTab->init(); }
     } else {
         ui->statusBar->showMessage(output, 5000);
         currentFileName = fileName;
@@ -238,7 +458,7 @@ void MainWindow::on_actionLoad_triggered()
     glView->paintMode = true;
 
     delete gott;
-    this->setWindowTitle(QString("FVD++ - " + currentFileName));
+    markSaved();
 }
 
 void MainWindow::on_actionSave_triggered()
@@ -250,14 +470,13 @@ void MainWindow::on_actionSave_triggered()
 
     if(currentFileName.isEmpty()) {
         on_actionSave_As_triggered();
+        return;
     }
-    saver* gott = new saver(currentFileName, ui->projectTab, this);
-    QString output = gott->doSave();
-
+    QString output;
+    if(writeProjectTo(currentFileName, &output)) {
+        markSaved();
+    }
     ui->statusBar->showMessage(output, 5000);
-
-    delete gott;
-    this->setWindowTitle(QString("FVD++ - " + currentFileName));
 }
 
 void MainWindow::backupSave()
@@ -265,11 +484,9 @@ void MainWindow::backupSave()
     if(currentFileName.isEmpty()) {
         return;
     }
-    saver* gott = new saver(QString().append(currentFileName).append(".bak"), ui->projectTab, this);
-    gott->doSave();
-    delete gott;
-    this->setWindowTitle(QString("FVD++ - " + currentFileName));
-    showMessage(QString("Executed autosave to ").append(currentFileName).append(".bak"));
+    if(writeProjectTo(QString().append(currentFileName).append(".bak"))) {
+        showMessage(QString("Executed autosave to ").append(currentFileName).append(".bak"));
+    }
 }
 
 void MainWindow::on_actionSave_As_triggered()
@@ -285,14 +502,12 @@ void MainWindow::on_actionSave_As_triggered()
     if(fileName.isEmpty()) {
         return;
     }
-    currentFileName = fileName;
-    saver* gott = new saver(currentFileName, ui->projectTab, this);
-    QString output = gott->doSave();
-
+    QString output;
+    if(writeProjectTo(fileName, &output)) {
+        currentFileName = fileName;
+        markSaved();
+    }
     showMessage(output);
-
-    delete gott;
-    this->setWindowTitle(QString("FVD++ - " + currentFileName));
 }
 
 void MainWindow::on_actionQuit_triggered()
@@ -302,26 +517,12 @@ void MainWindow::on_actionQuit_triggered()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (areYouSure()) {
+    if(maybeSave()) {
+        // Saved or deliberately discarded: no recovery needed next time.
+        removeUntitledAutosave();
         event->accept();
     } else {
         event->ignore();
-    }
-}
-
-bool MainWindow::areYouSure()
-{
-    QMessageBox mb(this);
-    mb.setIcon(QMessageBox::Warning);
-    mb.setText(tr("Are you sure you want to quit?"));
-    mb.setWindowTitle(tr("Application"));
-    mb.setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
-    int ret = mb.exec();
-
-    if (ret == QMessageBox::Yes) {
-        return true;
-    } else {
-        return false;
     }
 }
 
@@ -670,11 +871,6 @@ void MainWindow::updateProjectWidget()
 void MainWindow::showMessage(QString msg, int msec)
 {
     emit emitMessage(msg, msec);
-}
-
-void MainWindow::doAutoSave()
-{
-    backupSave();
 }
 
 void MainWindow::hideAll()

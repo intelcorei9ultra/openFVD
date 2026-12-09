@@ -179,7 +179,22 @@ private slots:
 private:
     Ui::MainWindow *ui;
     void useShader(int shader);
-    bool areYouSure();
+
+    // Unsaved work: autosave, recovery and saving before close/new/load.
+    QByteArray projectFingerprint();
+    bool isModified();
+    void markSaved();
+    bool maybeSave();
+    bool writeProjectTo(const QString& fileName, QString* message = NULL);
+    void removeUntitledAutosave();
+    void updateTitle();
+    QString autosaveDir() const;
+    Q_SLOT void offerRecovery();
+
+    QByteArray savedFingerprint;        // project as last saved/loaded
+    QByteArray autosavedFingerprint;    // project as last autosaved
+    QString untitledAutosavePath;       // autosave for work without a file name
+    class QLockFile* autosaveLock;      // marks untitledAutosavePath as in use
 
     bool phantomChanges;
     QString     currentFileName;
