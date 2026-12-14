@@ -54,10 +54,10 @@ void transitionWidget::changeSubfunc(subfunc *_newSubfunc)
         ui->lengthSpin->setSuffix(QString("%1").arg(QChar(0xb0)));
     } else if(_newSubfunc->parent->secParent->bArgument == TIME && _newSubfunc->parent->secParent->type != straight) {
         ui->lengthSpin->setValue(selectedFunc->maxArgument-selectedFunc->minArgument);
-        ui->lengthSpin->setSuffix(QString("s"));
+        ui->lengthSpin->setSuffix(QString(" s"));
     } else {
         ui->lengthSpin->setValue((selectedFunc->maxArgument-selectedFunc->minArgument)*gloParent->mOptions->getLengthFactor());
-        ui->lengthSpin->setSuffix(gloParent->mOptions->getLengthString());
+        ui->lengthSpin->setSuffix(" " + gloParent->mOptions->getLengthString());
     }
 
     if(_newSubfunc->parent->secParent->bArgument == TIME) {
@@ -65,7 +65,7 @@ void transitionWidget::changeSubfunc(subfunc *_newSubfunc)
         switch(_newSubfunc->parent->type) {
         case funcNormal:
         case funcLateral:
-            ui->changeSpin->setSuffix("g");
+            ui->changeSpin->setSuffix(" g");
             break;
         case funcRoll:
         case funcPitch:
@@ -81,7 +81,7 @@ void transitionWidget::changeSubfunc(subfunc *_newSubfunc)
         case funcNormal:
         case funcLateral:
             ui->changeSpin->setValue(selectedFunc->symArg);
-            ui->changeSpin->setSuffix("g");
+            ui->changeSpin->setSuffix(" g");
             break;
         case funcRoll:
         case funcPitch:

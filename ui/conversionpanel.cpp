@@ -18,6 +18,7 @@
 
 #include "conversionpanel.h"
 #include "ui_conversionpanel.h"
+#include <QHeaderView>
 
 conversionPanel::conversionPanel(QWidget *parent) :
     QDialog(parent),
@@ -28,6 +29,9 @@ conversionPanel::conversionPanel(QWidget *parent) :
 #ifdef Q_OS_MAC // Damit es im Vordergrund bleibt, evtl. für windows auch sinnvoll, probiere es einfach mal unter windows aus
     setWindowFlags(windowFlags() | Qt::Popup);
 #endif
+
+    ui->heartlineTable->header()->setStretchLastSection(false);
+    ui->heartlineTable->header()->setSectionResizeMode(0, QHeaderView::Stretch);
 
     phantomChanges = false;
     ui->mpsSpin->setDecimals(3);

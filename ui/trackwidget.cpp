@@ -23,6 +23,8 @@
 #include "undohandler.h"
 #include "mainwindow.h"
 #include "trackmesh.h"
+#include "icons.h"
+#include <QHeaderView>
 #include <QMenu>
 #include <QKeyEvent>
 #include <QPushButton>
@@ -40,18 +42,12 @@ trackWidget::trackWidget(QWidget *parent) :
     ui->sectionListWidget->setItemDelegateForColumn(0, new NoEditDelegate(this));
     ui->sectionListWidget->setItemDelegateForColumn(2, new NoEditDelegate(this));
 
-    ui->sectionListWidget->setColumnWidth(0, 30);
-    ui->sectionListWidget->setColumnWidth(1, 140);
-    ui->sectionListWidget->setColumnWidth(2, 120);
+    setupLook();
     selSection = NULL;
 
     //sectionHandler* newSec = new sectionHandler(track->trackData, anchor, sectionList.size());
     //sectionList.append(newSec);
     //ui->sectionListWidget->addTopLevelItem(newSec->listItem);
-
-    ui->rLabel->setText(QChar(0x03a6));
-    ui->pLabel->setText(QChar(0x0398));
-    ui->jLabel->setText(QChar(0x03a8));
 
     smoothScreen = NULL;
 
@@ -71,21 +67,12 @@ trackWidget::trackWidget(QWidget *parent, trackHandler* _track) :
     ui->sectionListWidget->setItemDelegateForColumn(0, new NoEditDelegate(this));
     ui->sectionListWidget->setItemDelegateForColumn(2, new NoEditDelegate(this));
 
-    ui->sectionListWidget->setColumnWidth(0, 30);
-    ui->sectionListWidget->setColumnWidth(1, 140);
-    ui->sectionListWidget->setColumnWidth(2, 120);
+    setupLook();
     selSection = NULL;
 
     sectionHandler* newSec = new sectionHandler(inTrack->trackData, anchor, sectionList.size());
     sectionList.append(newSec);
     ui->sectionListWidget->addTopLevelItem(newSec->listItem);
-
-    ui->rLabel->setText(QChar(0x03a6));
-    ui->pLabel->setText(QChar(0x0398));
-    ui->jLabel->setText(QChar(0x03a8));
-
-    ui->pitchChangeLabel->setText(QString("d%1/dt").arg(QChar(0x0398)));
-    ui->yawChangeLabel->setText(QString("d%1/dt").arg(QChar(0x03a8)));
 
     smoothScreen = NULL;
     inTrack->trackData->smoother = smoothScreen;
@@ -95,6 +82,27 @@ trackWidget::trackWidget(QWidget *parent, trackHandler* _track) :
     //ui->smoothButton->hide();
 
     on_sectionListWidget_itemSelectionChanged();
+}
+
+void trackWidget::setupLook()
+{
+    QHeaderView* header = ui->sectionListWidget->header();
+    header->setStretchLastSection(false);
+    header->setMinimumSectionSize(30);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    ui->sectionListWidget->setColumnWidth(0, 40);
+    ui->sectionListWidget->setColumnWidth(2, 100);
+
+    ui->addButton->setIcon(Icons::get(Icons::Add));
+    ui->deleteButton->setIcon(Icons::get(Icons::Delete));
+    ui->smoothButton->setIcon(Icons::get(Icons::Smooth));
+
+    const QChar phi(0x03a6), theta(0x0398), psi(0x03a8);
+    ui->rLabel->setText(QString("Roll %1").arg(phi));
+    ui->pLabel->setText(QString("Pitch %1").arg(theta));
+    ui->jLabel->setText(QString("Yaw %1").arg(psi));
+    ui->pitchChangeLabel->setText(QString("Pitch change d%1/dt").arg(theta));
+    ui->yawChangeLabel->setText(QString("Yaw change d%1/dt").arg(psi));
 }
 
 trackWidget::~trackWidget()
@@ -116,7 +124,7 @@ void trackWidget::on_addButton_released()
     menu->addAction("Force Section", this, SLOT(addForceSec()));
     menu->addAction("Geometric Section", this, SLOT(addGeometricSec()));
 
-    menu->popup(this->cursor().pos());
+    menu->popup(ui->addButton->mapToGlobal(QPoint(0, ui->addButton->height() + 2)));
 }
 
 void trackWidget::addStraightSec()
@@ -365,12 +373,14 @@ void trackWidget::on_sectionListWidget_itemSelectionChanged()
     }
 
 
-    ui->scrollAreaWidgetContents->adjustSize();
-    int height = ui->scrollAreaWidgetContents->height() + 5;
-    int maxheight = this->height() - ui->addButton->height() - 100;
-
+    // The settings take only the height they need; the section list gets the rest.
+    QLayout* contents = ui->scrollAreaWidgetContents->layout();
+    contents->activate();
+    const int height = selSection && selSection->type != bezier && selSection->type != nolimitscsv
+                       ? contents->sizeHint().height() : 0;
+    ui->scrollArea->setVisible(height > 0);
     ui->scrollArea->setMaximumHeight(height);
-    ui->scrollArea->setMinimumHeight(maxheight > height ? height : maxheight);
+    ui->scrollArea->setMinimumHeight(qMin(height, 120));
     return;
 }
 
@@ -421,10 +431,10 @@ void trackWidget::setupAnchorFrame()
     ui->pBox->setValue(anchor->getPitch());
     ui->jBox->setValue(inTrack->trackData->startYaw);
     ui->anchorSpeedBox->setValue(anchor->fVel*gloParent->mOptions->getSpeedFactor());
-    ui->anchorSpeedBox->setSuffix(gloParent->mOptions->getSpeedString());
-    ui->xBox->setSuffix(gloParent->mOptions->getLengthString());
-    ui->yBox->setSuffix(gloParent->mOptions->getLengthString());
-    ui->zBox->setSuffix(gloParent->mOptions->getLengthString());
+    ui->anchorSpeedBox->setSuffix(" " + gloParent->mOptions->getSpeedString());
+    ui->xBox->setSuffix(" " + gloParent->mOptions->getLengthString());
+    ui->yBox->setSuffix(" " + gloParent->mOptions->getLengthString());
+    ui->zBox->setSuffix(" " + gloParent->mOptions->getLengthString());
     ui->normalBox->setValue(anchor->forceNormal);
     ui->lateralBox->setValue(anchor->forceLateral);
     ui->pitchChangeBox->setValue(anchor->fPitchFromLast*F_HZ);
@@ -449,11 +459,11 @@ void trackWidget::setupStraightFrame()
     bool oldP = phantomChanges;
     phantomChanges = true;
     ui->straightLengthBox->setValue(selSection->sectionData->fHLength*gloParent->mOptions->getLengthFactor());
-    ui->straightLengthBox->setSuffix(gloParent->mOptions->getLengthString());
+    ui->straightLengthBox->setSuffix(" " + gloParent->mOptions->getLengthString());
     ui->straightSpeedBox->setEnabled(!selSection->sectionData->bSpeed);
     ui->straightSpeedCheck->setChecked(!selSection->sectionData->bSpeed);
     ui->straightSpeedBox->setValue(selSection->sectionData->getSpeed()*gloParent->mOptions->getSpeedFactor());
-    ui->straightSpeedBox->setSuffix(gloParent->mOptions->getSpeedString());
+    ui->straightSpeedBox->setSuffix(" " + gloParent->mOptions->getSpeedString());
 
     inTrack->mUndoHandler->oldSegmentLength = selSection->sectionData->fHLength;
     inTrack->mUndoHandler->oldSpeedState = selSection->sectionData->bSpeed;
@@ -466,7 +476,7 @@ void trackWidget::setupCurvedFrame()
     bool oldP = phantomChanges;
     phantomChanges = true;
     ui->curvedRadiusBox->setValue(selSection->sectionData->fRadius*gloParent->mOptions->getLengthFactor());
-    ui->curvedRadiusBox->setSuffix(gloParent->mOptions->getLengthString());
+    ui->curvedRadiusBox->setSuffix(" " + gloParent->mOptions->getLengthString());
     ui->curvedAngleBox->setValue(selSection->sectionData->fAngle);
     ui->curvedDirectionBox->setValue(selSection->sectionData->fDirection);
     ui->curvedLeadInBox->setValue(selSection->sectionData->fLeadIn);
@@ -474,7 +484,7 @@ void trackWidget::setupCurvedFrame()
     ui->curvedSpeedBox->setEnabled(!selSection->sectionData->bSpeed);
     ui->curvedSpeedCheck->setChecked(!selSection->sectionData->bSpeed);
     ui->curvedSpeedBox->setValue(selSection->sectionData->getSpeed()*gloParent->mOptions->getSpeedFactor());
-    ui->curvedSpeedBox->setSuffix(gloParent->mOptions->getSpeedString());
+    ui->curvedSpeedBox->setSuffix(" " + gloParent->mOptions->getSpeedString());
 
     inTrack->mUndoHandler->oldSegmentLength = selSection->sectionData->fAngle;
     inTrack->mUndoHandler->oldCurveDirection = selSection->sectionData->fDirection;
@@ -493,7 +503,7 @@ void trackWidget::setupAdvFrame()
     ui->advancedSpeedBox->setEnabled(!selSection->sectionData->bSpeed);
     ui->advancedSpeedCheck->setChecked(!selSection->sectionData->bSpeed);
     ui->advancedSpeedBox->setValue(selSection->sectionData->getSpeed()*gloParent->mOptions->getSpeedFactor());
-    ui->advancedSpeedBox->setSuffix(gloParent->mOptions->getSpeedString());
+    ui->advancedSpeedBox->setSuffix(" " + gloParent->mOptions->getSpeedString());
     inTrack->mUndoHandler->oldSpeedState = selSection->sectionData->bSpeed;
     inTrack->mUndoHandler->oldSegmentSpeed = selSection->sectionData->fVel;
     phantomChanges = oldP;

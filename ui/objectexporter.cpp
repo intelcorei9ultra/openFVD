@@ -28,6 +28,7 @@
 
 #include "mainwindow.h"
 #include "trackmesh.h"
+#include <QPushButton>
 
 extern MainWindow* gloParent;
 
@@ -36,6 +37,7 @@ objectExporter::objectExporter(QWidget *parent) :
     ui(new Ui::objectExporter)
 {
     ui->setupUi(this);
+    ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Export") + QChar(0x2026));
     curTrackIndex = -1;
 }
 

@@ -1,23 +1,9 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>graphWidget</class>
  <widget class="QWidget" name="graphWidget">
   <property name="windowModality">
    <enum>Qt::NonModal</enum>
-  </property>
-  <property name="geometry">
-   <rect>
-    <x>0</x>
-    <y>0</y>
-    <width>846</width>
-    <height>318</height>
-   </rect>
-  </property>
-  <property name="minimumSize">
-   <size>
-    <width>0</width>
-    <height>280</height>
-   </size>
   </property>
   <property name="focusPolicy">
    <enum>Qt::StrongFocus</enum>
@@ -25,11 +11,28 @@
   <property name="windowTitle">
    <string>Graphs</string>
   </property>
-  <property name="windowIcon">
-   <iconset>
-    <normaloff>fvd.ico</normaloff>fvd.ico</iconset>
+  <property name="minimumSize">
+   <size>
+    <width>0</width>
+    <height>200</height>
+   </size>
   </property>
-  <layout class="QHBoxLayout" name="horizontalLayout">
+  <layout class="QHBoxLayout" name="layout40">
+   <property name="spacing">
+    <number>8</number>
+   </property>
+   <property name="leftMargin">
+    <number>0</number>
+   </property>
+   <property name="topMargin">
+    <number>0</number>
+   </property>
+   <property name="rightMargin">
+    <number>0</number>
+   </property>
+   <property name="bottomMargin">
+    <number>0</number>
+   </property>
    <item>
     <widget class="QSplitter" name="splitter">
      <property name="orientation">
@@ -38,13 +41,13 @@
      <widget class="QTabWidget" name="tabWidget">
       <property name="minimumSize">
        <size>
-        <width>250</width>
+        <width>290</width>
         <height>0</height>
        </size>
       </property>
       <property name="maximumSize">
        <size>
-        <width>300</width>
+        <width>420</width>
         <height>16777215</height>
        </size>
       </property>
@@ -53,26 +56,26 @@
       </property>
       <widget class="QWidget" name="graphChooser">
        <attribute name="title">
-        <string>Graph List</string>
+        <string>Graphs</string>
        </attribute>
-       <layout class="QGridLayout" name="gridLayout">
-        <property name="margin">
+       <layout class="QVBoxLayout" name="layout38">
+        <property name="spacing">
+         <number>8</number>
+        </property>
+        <property name="leftMargin">
+         <number>6</number>
+        </property>
+        <property name="topMargin">
+         <number>6</number>
+        </property>
+        <property name="rightMargin">
          <number>0</number>
         </property>
-        <item row="0" column="0">
+        <property name="bottomMargin">
+         <number>6</number>
+        </property>
+        <item>
          <widget class="QTreeWidget" name="selTree">
-          <property name="minimumSize">
-           <size>
-            <width>200</width>
-            <height>0</height>
-           </size>
-          </property>
-          <property name="maximumSize">
-           <size>
-            <width>300</width>
-            <height>16777215</height>
-           </size>
-          </property>
           <property name="selectionMode">
            <enum>QAbstractItemView::NoSelection</enum>
           </property>
@@ -85,8 +88,11 @@
           <property name="columnCount">
            <number>2</number>
           </property>
+          <property name="frameShape">
+           <enum>QFrame::NoFrame</enum>
+          </property>
           <attribute name="headerVisible">
-           <bool>false</bool>
+           <bool>Graphs</bool>
           </attribute>
           <column>
            <property name="text">
@@ -112,7 +118,7 @@
              <string>Roll</string>
             </property>
             <property name="text">
-             <string/>
+             <string />
             </property>
             <item>
              <property name="text">
@@ -128,7 +134,7 @@
               </brush>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="background">
               <brush brushstyle="NoBrush">
@@ -148,7 +154,7 @@
               <string>Roll Speed</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -159,7 +165,7 @@
               <string>Roll Accel</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -175,7 +181,7 @@
               <string>Normal Force</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -186,7 +192,7 @@
               <string>Force Change</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -198,14 +204,14 @@
              <string>Lateral Force</string>
             </property>
             <property name="text">
-             <string/>
+             <string />
             </property>
             <item>
              <property name="text">
               <string>Lateral Force</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -216,7 +222,7 @@
               <string>Force Change</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -232,7 +238,7 @@
               <string>Pitch Change</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -243,7 +249,7 @@
               <string>Yaw Change</string>
              </property>
              <property name="text">
-              <string/>
+              <string />
              </property>
              <property name="checkState">
               <enum>Unchecked</enum>
@@ -260,7 +266,7 @@
              <string>Section Boundaries</string>
             </property>
             <property name="text">
-             <string/>
+             <string />
             </property>
             <property name="checkState">
              <enum>Unchecked</enum>
@@ -271,7 +277,7 @@
              <string>POV Position</string>
             </property>
             <property name="text">
-             <string/>
+             <string />
             </property>
             <property name="checkState">
              <enum>Unchecked</enum>
@@ -284,20 +290,29 @@
       </widget>
       <widget class="transitionWidget" name="transitionEditor">
        <attribute name="title">
-        <string>Transition Editor</string>
+        <string>Transition</string>
        </attribute>
       </widget>
      </widget>
      <widget class="QFrame" name="frame">
       <property name="frameShape">
-       <enum>QFrame::Panel</enum>
+       <enum>QFrame::NoFrame</enum>
       </property>
-      <property name="frameShadow">
-       <enum>QFrame::Sunken</enum>
-      </property>
-      <layout class="QHBoxLayout" name="horizontalLayout_2">
-       <property name="margin">
-        <number>2</number>
+      <layout class="QHBoxLayout" name="layout39">
+       <property name="spacing">
+        <number>8</number>
+       </property>
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
        </property>
        <item>
         <widget class="QCustomPlot" name="plotter" native="true">
@@ -310,26 +325,12 @@
          <property name="inputMethodHints">
           <set>Qt::ImhNone</set>
          </property>
-         <widget class="Line" name="povLine">
-          <property name="geometry">
-           <rect>
-            <x>5</x>
-            <y>0</y>
-            <width>2</width>
-            <height>301</height>
-           </rect>
+         <widget class="QFrame" name="povLine">
+          <property name="frameShape">
+           <enum>QFrame::NoFrame</enum>
           </property>
-          <property name="frameShadow">
-           <enum>QFrame::Raised</enum>
-          </property>
-          <property name="lineWidth">
-           <number>4</number>
-          </property>
-          <property name="midLineWidth">
-           <number>0</number>
-          </property>
-          <property name="orientation">
-           <enum>Qt::Vertical</enum>
+          <property name="autoFillBackground">
+           <bool>true</bool>
           </property>
          </widget>
         </widget>
@@ -354,6 +355,6 @@
    <container>1</container>
   </customwidget>
  </customwidgets>
- <resources/>
- <connections/>
+ <resources />
+ <connections />
 </ui>

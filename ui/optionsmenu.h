@@ -19,6 +19,7 @@
 #    along with this program. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <QColor>
 #include <QDialog>
 #include <QString>
 #include <QApplication>
@@ -39,7 +40,7 @@ enum eMeasures
 };
 
 class QColorDialog;
-class QComboBox;
+class QPushButton;
 
 namespace Ui {
 class optionsMenu;
@@ -86,53 +87,9 @@ private slots:
     void onThemeBox_currentIndexChanged(int index);
     void onRejected();
 
-    void on_rollColor0_clicked();
-    void on_rollColor1_clicked();
-    void on_rollColor2_clicked();
-    void on_rollColor3_clicked();
-    void on_normColor0_clicked();
-    void on_normColor1_clicked();
-    void on_normColor2_clicked();
-    void on_normColor3_clicked();
-    void on_latColor0_clicked();
-    void on_latColor1_clicked();
-    void on_latColor2_clicked();
-    void on_latColor3_clicked();
-    void on_pitchColor2_clicked();
-    void on_pitchColor3_clicked();
-    void on_yawColor0_clicked();
-    void on_yawColor1_clicked();
-    void on_yawColor2_clicked();
-    void on_yawColor3_clicked();
-
-    void on_pitchColor1_clicked();
-    void on_pitchColor0_clicked();
-    void onRollColor0_received();
-    void onRollColor1_received();
-    void onRollColor2_received();
-    void onRollColor3_received();
-    void onNormColor0_received();
-    void onNormColor1_received();
-    void onNormColor2_received();
-    void onNormColor3_received();
-    void onLatColor0_received();
-    void onLatColor1_received();
-    void onLatColor2_received();
-    void onLatColor3_received();
-    void onPitchColor0_received();
-    void onPitchColor1_received();
-    void onPitchColor2_received();
-    void onPitchColor3_received();
-    void onYawColor0_received();
-    void onYawColor1_received();
-    void onYawColor2_received();
-    void onYawColor3_received();
-
     void on_buttonBox_accepted();
 
     void on_measureBox_currentIndexChanged(int index);
-
-    void on_glBox_currentIndexChanged(int index);
 
     void on_backgroundButton_released();
 
@@ -156,7 +113,15 @@ private:
 
     bool phantomChanges;
     int themeOnOpen;
-    QComboBox* themeBox;
+
+    // Every color button and the color it edits.
+    struct ColorButton { QPushButton* button; QColor* color; };
+    QList<ColorButton> colorButtons;
+    int pickedColor;                    // index into colorButtons
+
+    void setupColorButtons();
+    void pickColor(int index);
+    Q_SLOT void onColorPicked();
 };
 
 #endif // OPTIONSMENU_H

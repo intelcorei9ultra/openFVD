@@ -21,6 +21,8 @@
 #include "trackhandler.h"
 #include "lenassert.h"
 #include "qcustomplot.h"
+#include "icons.h"
+#include <QGuiApplication>
 
 graphHandler::graphHandler(QTreeWidgetItem* _treeItem, enum graphType _type, trackHandler* _track, QCPAxis* _axis, QColor* _color)
 {
@@ -41,11 +43,10 @@ graphHandler::graphHandler(QTreeWidgetItem* _treeItem, enum graphType _type, tra
 
     prevCheckState = Qt::Unchecked;
 
-    QColor backColor(color[0]);
-    backColor.setAlpha(backColor.alpha()/4);
-
-    treeItem->setBackground(0, backColor);
-    treeItem->setBackground(1, backColor);
+    // The smoothed variants share the item of the plain graph.
+    if(_color && treeItem->icon(0).isNull()) {
+        treeItem->setIcon(0, Icons::dot(color[0]));
+    }
 }
 
 void graphHandler::fillGraphList(QCPAxis* xAxis, bool _argument, bool _orientation, bool _drawExterns)
@@ -412,6 +413,10 @@ void graphHandler::fillBoundaryGraphList(QCPAxis *xAxis, bool _argument)
     QCPGraph* curGraph;
     QVector<double> x, y;
     track* curTrack = mTrack->trackData;
+    QColor line = QGuiApplication::palette().color(QPalette::Text);
+    QColor fill = line;
+    line.setAlpha(110);
+    fill.setAlpha(14);
     for(int i = 0; i < curTrack->lSections.size(); ++i) {
         x.clear();
         y.clear();
@@ -419,8 +424,8 @@ void graphHandler::fillBoundaryGraphList(QCPAxis *xAxis, bool _argument)
         curGraph = new QCPGraph(xAxis, usedAxis);
         graphList.append(curGraph);
 
-        curGraph->setPen(QPen(QColor(0, 0, 0, 150), 1, Qt::DashDotLine));
-        curGraph->setBrush(QBrush(QColor(0, 0, 0, 20)));
+        curGraph->setPen(QPen(line, 1, Qt::DashDotLine));
+        curGraph->setBrush(QBrush(fill));
 
         double n1, n2;
         if(_argument == TIME) {
@@ -454,8 +459,8 @@ void graphHandler::fillBoundaryGraphList(QCPAxis *xAxis, bool _argument)
         curGraph = new QCPGraph(xAxis, usedAxis);
         graphList.append(curGraph);
 
-        curGraph->setPen(QPen(QColor(0, 0, 0, 150), 1, Qt::DashDotLine));
-        curGraph->setBrush(QBrush(QColor(0, 0, 0, 20)));
+        curGraph->setPen(QPen(line, 1, Qt::DashDotLine));
+        curGraph->setBrush(QBrush(fill));
         if(curTrack->lSections[i] != curTrack->activeSection) {
             if(i == 0) {
                 x.append(0.);

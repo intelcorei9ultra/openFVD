@@ -70,6 +70,7 @@ class conversionPanel;
 class graphWidget;
 class trackHandler;
 class objectExporter;
+class QComboBox;
 
 namespace Ui {
 class MainWindow;
@@ -182,6 +183,8 @@ private slots:
 private:
     Ui::MainWindow *ui;
     void useShader(int shader);
+    void setupToolBar();
+    QList<QAction*> shaderActions() const;
 
     // Unsaved work: autosave, recovery and saving before close/new/load.
     QByteArray projectFingerprint();
@@ -204,6 +207,8 @@ private:
     exportUi* exportScreen;
     conversionPanel* mConversion;
     objectExporter* mObjectExporter;
+    QComboBox* shaderBox;               // "Color track by" in the tool bar
+    int graphHeight;                    // of the graph panel, kept between tabs
 };
 
 

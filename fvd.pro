@@ -88,6 +88,8 @@ SOURCES += main.cpp\
     ui/projectwidget.cpp \
     ui/optionsmenu.cpp \
     ui/theme.cpp \
+    ui/modernstyle.cpp \
+    ui/icons.cpp \
     ui/objectexporter.cpp \
     ui/mytreewidget.cpp \
     ui/myqdoublespinbox.cpp \
@@ -131,6 +133,8 @@ HEADERS  += core/undohandler.h \
     ui/projectwidget.h \
     ui/optionsmenu.h \
     ui/theme.h \
+    ui/modernstyle.h \
+    ui/icons.h \
     ui/objectexporter.h \
     ui/mytreewidget.h \
     ui/myqdoublespinbox.h \

@@ -27,6 +27,7 @@
 #include "trackproperties.h"
 #include "ui_trackproperties.h"
 #include "trackstyle.h"
+#include "theme.h"
 #include <QColorDialog>
 #include <QComboBox>
 #include <QLabel>
@@ -61,26 +62,20 @@ TrackProperties::TrackProperties(QWidget *parent) :
     colorPicker = new QColorDialog(this);
     colorPicker->setOption(QColorDialog::ShowAlphaChannel, false);
 
-    // The .ui file has a fixed size; let the layout size the dialog now that
-    // it has more rows.
-    setMinimumSize(0, 0);
-    setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     layout()->setSizeConstraint(QLayout::SetFixedSize);
 
     // Coaster type presets set the heartline height.
-    coasterBox = new QComboBox(this);
+    coasterBox = ui->coasterBox;
     coasterBox->addItem(tr("Custom"));
     for(int i = 0; i < coasterPresetCount; ++i)
     {
         coasterBox->addItem(QString::fromUtf8(coasterPresets[i].name), i);
     }
-    coasterBox->setMaxVisibleItems(20);
-    gaugeLabel = new QLabel(this);
-    gaugeLabel->setEnabled(false);
+    gaugeLabel = ui->gaugeLabel;
 
     // Custom styles after the built-in ones.
     builtinStyles = ui->styleBox->count();
-    clearanceBox = new QComboBox(this);
+    clearanceBox = ui->clearanceBox;
     clearanceBox->addItem(tr("None"), QString());
     bool firstCustom = true;
     for(const TrackStyle::Info& info : TrackStyle::available())
@@ -100,16 +95,6 @@ TrackProperties::TrackProperties(QWidget *parent) :
             ui->styleBox->addItem(info.displayName(), info.path);
         }
     }
-    ui->styleBox->setMaxVisibleItems(25);
-    clearanceBox->setMaxVisibleItems(25);
-
-    QGridLayout* grid = ui->gridLayout_3;
-    int row = grid->rowCount();
-    grid->addWidget(new QLabel(tr("Coaster Type"), this), row, 0);
-    grid->addWidget(coasterBox, row, 1, 1, 2);
-    grid->addWidget(gaugeLabel, row+1, 1, 1, 2);
-    grid->addWidget(new QLabel(tr("Clearance Envelope"), this), row+2, 0);
-    grid->addWidget(clearanceBox, row+2, 1, 1, 2);
 
     connect(coasterBox, SIGNAL(activated(int)), this, SLOT(onCoasterBox_activated(int)));
 }
@@ -165,9 +150,7 @@ void TrackProperties::on_defaultColorButton_released()
 void TrackProperties::ondefaultColor_received()
 {
     curTrack->trackColors[0] = colorPicker->selectedColor();
-    QPalette palette = ui->defaultColorButton->palette();
-    palette.setColor(QPalette::ButtonText, curTrack->trackColors[0]);
-    ui->defaultColorButton->setPalette(palette);
+    Theme::setSwatch(ui->defaultColorButton, curTrack->trackColors[0]);
     curTrack->trackData->hasChanged = true;
 }
 
@@ -180,9 +163,7 @@ void TrackProperties::on_sectionColorButton_released()
 void TrackProperties::onsectionColor_received()
 {
     curTrack->trackColors[1] = colorPicker->selectedColor();
-    QPalette palette = ui->sectionColorButton->palette();
-    palette.setColor(QPalette::ButtonText, curTrack->trackColors[1]);
-    ui->sectionColorButton->setPalette(palette);
+    Theme::setSwatch(ui->sectionColorButton, curTrack->trackColors[1]);
     curTrack->trackData->hasChanged = true;
 }
 
@@ -195,9 +176,7 @@ void TrackProperties::on_transitionColorButton_released()
 void TrackProperties::ontransitionColor_received()
 {
     curTrack->trackColors[2] = colorPicker->selectedColor();
-    QPalette palette = ui->transitionColorButton->palette();
-    palette.setColor(QPalette::ButtonText, curTrack->trackColors[2]);
-    ui->transitionColorButton->setPalette(palette);
+    Theme::setSwatch(ui->transitionColorButton, curTrack->trackColors[2]);
     curTrack->trackData->hasChanged = true;
 }
 
@@ -326,13 +305,9 @@ void TrackProperties::openForTrack(trackHandler* _curTrack)
         ui->heartlineBox->setValue(curTrack->trackData->fHeart);
         ui->resistanceBox->setValue(curTrack->trackData->fResistance*1e5);
 
-        QPalette palette = ui->defaultColorButton->palette();
-        palette.setColor(QPalette::ButtonText, curTrack->trackColors[0]);
-        ui->defaultColorButton->setPalette(palette);
-        palette.setColor(QPalette::ButtonText, curTrack->trackColors[1]);
-        ui->sectionColorButton->setPalette(palette);
-        palette.setColor(QPalette::ButtonText, curTrack->trackColors[2]);
-        ui->transitionColorButton->setPalette(palette);
+        Theme::setSwatch(ui->defaultColorButton, curTrack->trackColors[0]);
+        Theme::setSwatch(ui->sectionColorButton, curTrack->trackColors[1]);
+        Theme::setSwatch(ui->transitionColorButton, curTrack->trackColors[2]);
 
         ui->drawBox->setCurrentIndex(curTrack->trackData->drawHeartline);
         ui->wireframeBox->setChecked(curTrack->mMesh->isWireframe);

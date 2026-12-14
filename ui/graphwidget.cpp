@@ -24,6 +24,9 @@
 #include "draglabel.h"
 #include "lenassert.h"
 #include "smoothui.h"
+#include "icons.h"
+#include "theme.h"
+#include <QHeaderView>
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
@@ -40,13 +43,18 @@ graphWidget::graphWidget(QWidget *parent, trackHandler* _track) :
     selTrack = _track;
     selFunc = NULL;
 
-    this->setMaximumHeight(300);
-    this->setMinimumHeight(200);
 
+    ui->povLine->setBackgroundRole(QPalette::Highlight);
+    ui->povLine->setAttribute(Qt::WA_TransparentForMouseEvents);
     ui->povLine->hide();
 
-    ui->selTree->setColumnWidth(0, 180);
-    ui->selTree->setColumnWidth(1, 50);
+    ui->splitter->setStretchFactor(0, 0);
+    ui->splitter->setStretchFactor(1, 1);
+
+    ui->selTree->header()->setStretchLastSection(false);
+    ui->selTree->header()->setMinimumSectionSize(24);
+    ui->selTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    ui->selTree->setColumnWidth(1, 30);
 
     ui->plotter->yAxis->grid()->setVisible(false);
     ui->plotter->yAxis2->setVisible(true);
@@ -289,7 +297,7 @@ bool graphWidget::drawPoVLine()
         changed = true;
     }
     int x = ui->plotter->xAxis->coordToPixel(coord);
-    ui->povLine->setGeometry(x, 0, 4, ui->plotter->height());
+    ui->povLine->setGeometry(x, 0, 2, ui->plotter->height());
     return changed;
 }
 
@@ -337,6 +345,7 @@ void graphWidget::curSectionChanged(sectionHandler *_section)
         lenAssert(0 && "unknown section type");
         break;
     }
+    ui->selTree->topLevelItem(0)->setExpanded(true);
     ui->transitionEditor->adjustLengthSteps(_section->sectionData->type, _section->sectionData->bArgument);
     ui->tabWidget->removeTab(1);
     ui->tabWidget->setCurrentWidget(ui->graphChooser);
@@ -408,7 +417,7 @@ void graphWidget::selectionChanged()
         subfunc* temp = (subfunc*)selected[0]->property("p").value<void*>();
         ui->transitionEditor->changeSubfunc(temp);
         selFunc = temp;
-        ui->tabWidget->addTab(ui->transitionEditor, "Transition Editor");
+        ui->tabWidget->addTab(ui->transitionEditor, "Transition");
         ui->tabWidget->setCurrentWidget(ui->transitionEditor);
         selected[0]->valueAxis()->grid()->setVisible(true);
     } else {
@@ -512,41 +521,37 @@ void graphWidget::on_plotter_customContextMenuRequested(const QPoint &pos)
 // so the graph panel follows the GUI theme (including the OS light/dark mode).
 void graphWidget::applyPlotTheme()
 {
-    const QPalette pal = palette();
-    const QColor background = pal.color(QPalette::Base);
-    const QColor foreground = pal.color(QPalette::Text);
-    const auto blend = [&](float t) {
-        return QColor::fromRgbF(background.redF()   + (foreground.redF()   - background.redF())   * t,
-                                background.greenF() + (foreground.greenF() - background.greenF()) * t,
-                                background.blueF()  + (foreground.blueF()  - background.blueF())  * t);
-    };
-    const QColor gridColor = blend(0.14f);
-    const QColor zeroColor = blend(0.3f);
+    const Theme::Colors c = Theme::colors(QApplication::palette());
 
-    ui->plotter->setBackground(QBrush(background));
+    ui->plotter->setBackground(QBrush(c.field));
 
     QList<QCPAxis*> axes = { ui->plotter->xAxis, ui->plotter->xAxis2 };
     for(int i = 0; i < 4; ++i) axes.append(yAxes[i]);
     for(QCPAxis* axis : axes) {
-        axis->setBasePen(QPen(foreground, 1));
-        axis->setTickPen(QPen(foreground, 1));
-        axis->setSubTickPen(QPen(foreground, 1));
-        axis->setTickLabelColor(foreground);
-        axis->setLabelColor(foreground);
-        axis->grid()->setPen(QPen(gridColor, 1, Qt::DotLine));
-        axis->grid()->setZeroLinePen(QPen(zeroColor, 1));
+        axis->setBasePen(QPen(c.borderStrong, 1));
+        axis->setTickPen(QPen(c.borderStrong, 1));
+        axis->setSubTickPen(QPen(c.border, 1));
+        axis->setTickLabelColor(c.muted);
+        axis->setLabelColor(c.text);
+        axis->setTickLabelFont(font());
+        axis->setLabelFont(font());
+        axis->grid()->setPen(QPen(Theme::mix(c.field, c.text, 0.1f), 1));
+        axis->grid()->setZeroLinePen(QPen(Theme::mix(c.field, c.text, 0.3f), 1));
     }
 
-    ui->plotter->legend->setBrush(QBrush(background));
-    ui->plotter->legend->setTextColor(foreground);
-    ui->plotter->legend->setBorderPen(QPen(foreground));
+    ui->plotter->legend->setBrush(QBrush(c.field));
+    ui->plotter->legend->setTextColor(c.text);
+    ui->plotter->legend->setBorderPen(QPen(c.border));
 
     ui->plotter->replot();
 }
 
 void graphWidget::changeEvent(QEvent* event)
 {
-    if(event->type() == QEvent::PaletteChange) applyPlotTheme();
+    if(event->type() == QEvent::PaletteChange) {
+        applyPlotTheme();
+        if(selTrack && !phantomChanges) redrawGraphs();     // section boundaries
+    }
     QWidget::changeEvent(event);
 }
 
@@ -700,7 +705,7 @@ void graphWidget::setBezPoints()
             bezPoints.clear();
             for(int i = 0; i < selFunc->pointList.size(); ++i) {
                 bezPoints.append(new dragLabel(ui->plotter));
-                bezPoints[i]->setText("x");
+                bezPoints[i]->setPixmap(Icons::dot(palette().color(QPalette::Highlight)).pixmap(12, 12));
                 bezPoints[i]->setGeometry(QRect(0, 0, 12, 12));
                 bezPoints[i]->setAlignment(Qt::AlignCenter);
                 bezPoints[i]->show();

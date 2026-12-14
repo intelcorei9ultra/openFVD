@@ -23,6 +23,7 @@
 #include "trackhandler.h"
 #include "mainwindow.h"
 #include "lenassert.h"
+#include <QHeaderView>
 
 using namespace std;
 
@@ -77,9 +78,12 @@ importUi::importUi(QWidget *parent, QString _fileName) :
     fin.close();
 
     ui->treeWidget->setColumnCount(3);
-    ui->treeWidget->setColumnWidth(0, 30);
-    ui->treeWidget->setColumnWidth(1, 200);
-    ui->treeWidget->setColumnWidth(2, 30);
+    QHeaderView* header = ui->treeWidget->header();
+    header->setStretchLastSection(false);
+    header->setMinimumSectionSize(30);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    ui->treeWidget->setColumnWidth(0, 40);
+    ui->treeWidget->setColumnWidth(2, 72);
 }
 
 importUi::~importUi()

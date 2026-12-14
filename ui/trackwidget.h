@@ -144,6 +144,7 @@ private slots:
 
 
 private:
+    void setupLook();
     void updateSectionIDs();
     Ui::trackWidget *ui;
     bool phantomChanges;

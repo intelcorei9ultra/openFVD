@@ -51,6 +51,8 @@ exportUi::exportUi(QWidget *parent, projectWidget* _project): QDialog(parent), u
     this->setFixedSize(435, 300);
 #endif
 
+    ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Export") + QChar(0x2026));
+
     this->cFile = NULL;
     this->project = _project;
     this->fPerNode = 2.0f;

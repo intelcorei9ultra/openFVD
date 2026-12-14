@@ -22,6 +22,8 @@
 #include "mainwindow.h"
 #include "trackwidget.h"
 #include "lenassert.h"
+#include "icons.h"
+#include <QHeaderView>
 
 smoothUi::smoothUi(trackHandler* _track, QWidget *parent) :
     QDialog(parent),
@@ -49,13 +51,14 @@ smoothUi::smoothUi(trackHandler* _track, QWidget *parent) :
     m_track = _track->trackData;
     m_widget = _track->graphWidgetItem;
 
-    ui->smoothUnitTree->setColumnWidth(0, 28);
-    ui->smoothUnitTree->setColumnWidth(1, 120);
-    ui->smoothUnitTree->setColumnWidth(2, 60);
-    ui->smoothUnitTree->setColumnWidth(3, 60);
-    ui->smoothUnitTree->setColumnWidth(4, 60);
-    ui->smoothUnitTree->setColumnWidth(5, 60);
-    ui->smoothUnitTree->setColumnWidth(6, 60);
+    QHeaderView* header = ui->smoothUnitTree->header();
+    header->setStretchLastSection(false);
+    header->setMinimumSectionSize(30);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    ui->smoothUnitTree->setColumnWidth(0, 40);
+    for(int i = 2; i < 7; ++i) ui->smoothUnitTree->setColumnWidth(i, 72);
+    ui->newButton->setIcon(Icons::get(Icons::Add));
+    ui->removeButton->setIcon(Icons::get(Icons::Delete));
 
     ui->optsFrame->hide();
     ui->regionFrame->hide();

@@ -30,6 +30,8 @@
 #include "trackproperties.h"
 #include "lenassert.h"
 #include "trackwidget.h"
+#include "icons.h"
+#include <QHeaderView>
 #include <QMenu>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -54,9 +56,17 @@ projectWidget::projectWidget(QWidget *parent) :
     ui->trackListWidget->setItemDelegateForColumn(0, new NoEditDelegate(this));
     ui->trackListWidget->setItemDelegateForColumn(2, new NoEditDelegate(this));
     //ui->trackListWidget->header()->setMovable(false);
-    ui->trackListWidget->setColumnWidth(0, 30);
-    ui->trackListWidget->setColumnWidth(1, 200);
-    ui->trackListWidget->setColumnWidth(2, 30);
+    QHeaderView* header = ui->trackListWidget->header();
+    header->setStretchLastSection(false);
+    header->setMinimumSectionSize(30);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    ui->trackListWidget->setColumnWidth(0, 40);
+    ui->trackListWidget->setColumnWidth(2, 52);
+    ui->addButton->setIcon(Icons::get(Icons::Add));
+    ui->editButton->setIcon(Icons::get(Icons::Edit));
+    ui->propertyButton->setIcon(Icons::get(Icons::Properties));
+    ui->deleteButton->setIcon(Icons::get(Icons::Delete));
+    ui->texChooser->setIcon(Icons::get(Icons::Browse));
     on_trackListWidget_itemSelectionChanged();
 
     ui->texEdit->setEnabled(false); // change this
@@ -134,7 +144,7 @@ void projectWidget::on_addButton_released()
     menu->addAction("Import NoLimits 2 CSV", this, SLOT(importNoLimitsCSV()));
     menu->addAction("Import from Pointlist", this, SLOT(importPointList()));
 
-    menu->popup(this->cursor().pos());
+    menu->popup(ui->addButton->mapToGlobal(QPoint(0, ui->addButton->height() + 2)));
 }
 
 void projectWidget::newEmptyTrack()

@@ -35,6 +35,12 @@
 #include <QFileDialog>
 #include <QCloseEvent>
 #include "objectexporter.h"
+#include "icons.h"
+#include <QActionGroup>
+#include <QComboBox>
+#include <QLabel>
+#include <QTabBar>
+#include <QToolButton>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -68,12 +74,17 @@ MainWindow::MainWindow(QWidget *parent) :
 
     ui->setupUi(this);
 
-    glView = new glViewWidget(ui->splitter);
+    glView = new glViewWidget(ui->mainFrame);
     glView->setObjectName(QStringLiteral("GraphicsView"));
-    glView->setMinimumSize(QSize(0, 0));
+    glView->setMinimumSize(QSize(200, 140));
     glView->setMouseTracking(true);
     glView->setFocusPolicy(Qt::StrongFocus);
-    ui->splitter->addWidget(glView);
+    ui->viewLayout->insertWidget(0, glView, 1);
+    ui->splitter->setStretchFactor(0, 0);
+    ui->splitter->setStretchFactor(1, 1);
+    ui->vertSplitter->setStretchFactor(0, 1);
+    graphHeight = 320;
+    setupToolBar();
 
     // set up all sub widgets etc
     project = ui->projectTab;
@@ -108,12 +119,9 @@ MainWindow::MainWindow(QWidget *parent) :
     undoChanges = false;
 
     QTabBar *tabBar = ui->tabChooser->findChild<QTabBar*>();
-    #ifndef Q_OS_MAC // on Win / Unix
-        tabBar->tabButton(0, QTabBar::RightSide)->resize(0, 0); // hide close button on project tab
-    #endif
-    #ifdef Q_OS_MAC
-        tabBar->tabButton(0, QTabBar::LeftSide)->resize(0, 0); // hide close button on project tab
-    #endif
+    // the project tab cannot be closed
+    const int closeSide = tabBar->style()->styleHint(QStyle::SH_TabBar_CloseButtonPosition, NULL, tabBar);
+    tabBar->setTabButton(0, QTabBar::ButtonPosition(closeSide), NULL);
 
     selectedFunc = NULL;
 
@@ -145,6 +153,71 @@ MainWindow::MainWindow(QWidget *parent) :
 
     // After main() has opened a file from the command line.
     if(!quietMode) QTimer::singleShot(0, this, SLOT(offerRecovery()));
+}
+
+/* ---------------------------------------------------------------------------
+ *  Menus and tool bar
+ * ------------------------------------------------------------------------ */
+
+QList<QAction*> MainWindow::shaderActions() const
+{
+    return { ui->actionUseShader0, ui->actionUseShader1, ui->actionUseShader2,
+             ui->actionUseShader3, ui->actionUseShader4, ui->actionUseShader5 };
+}
+
+void MainWindow::setupToolBar()
+{
+    ui->actionNew->setIcon(Icons::get(Icons::New));
+    ui->actionLoad->setIcon(Icons::get(Icons::Open));
+    ui->actionSave->setIcon(Icons::get(Icons::Save));
+    ui->actionSave_As->setIcon(Icons::get(Icons::SaveAs));
+    ui->actionExport->setIcon(Icons::get(Icons::Export));
+    ui->actionExport_Model_As->setIcon(Icons::get(Icons::Model));
+    ui->actionQuit->setIcon(Icons::get(Icons::Quit));
+    ui->actionUndo->setIcon(Icons::get(Icons::Undo));
+    ui->actionRedo->setIcon(Icons::get(Icons::Redo));
+    ui->actionOptions->setIcon(Icons::get(Icons::Options));
+    ui->actionConversion_Panel->setIcon(Icons::get(Icons::Convert));
+    ui->actionLoad->setShortcuts({ QKeySequence("Ctrl+L"), QKeySequence("Ctrl+O") });
+
+    // What the track color shows, in the menu (Ctrl+1 to Ctrl+6) and the tool bar.
+    QActionGroup* group = new QActionGroup(this);
+    shaderBox = new QComboBox(ui->mainToolBar);
+    shaderBox->setFocusPolicy(Qt::NoFocus);
+    shaderBox->setToolTip(tr("Color the track by a value along it (Ctrl+1 to Ctrl+6)"));
+    for(QAction* action : shaderActions()) {
+        group->addAction(action);
+        shaderBox->addItem(action->text());
+    }
+    connect(shaderBox, &QComboBox::activated, this, [this](int index) { shaderActions().at(index)->trigger(); });
+
+    QWidget* filler = new QWidget(ui->mainToolBar);
+    filler->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    QLabel* shaderLabel = new QLabel(tr("Color track by"), ui->mainToolBar);
+    shaderLabel->setProperty("role", "caption");
+    shaderLabel->setContentsMargins(8, 0, 6, 0);
+    ui->mainToolBar->addSeparator();
+    ui->mainToolBar->addWidget(shaderLabel);
+    ui->mainToolBar->addWidget(shaderBox);
+    ui->mainToolBar->addWidget(filler);
+    ui->mainToolBar->addAction(ui->actionConversion_Panel);
+    ui->mainToolBar->addAction(ui->actionOptions);
+
+    for(QAction* action : ui->mainToolBar->actions()) {
+        QToolButton* button = qobject_cast<QToolButton*>(ui->mainToolBar->widgetForAction(action));
+        if(!button) continue;
+        button->setFocusPolicy(Qt::NoFocus);
+        const QString name = action->text().remove(QChar(0x2026));
+        const QString keys = action->shortcut().toString(QKeySequence::NativeText);
+        action->setToolTip(keys.isEmpty() ? name : name + " (" + keys + ")");
+        if(action == ui->actionExport) button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    }
+
+    QLabel* hint = new QLabel(tr("3D view: right-click to fly, WASD to move, Space for POV, F for full screen"), this);
+    hint->setProperty("role", "caption");
+    hint->setContentsMargins(0, 0, 12, 0);
+    ui->statusBar->addPermanentWidget(hint);
+    ui->statusBar->setSizeGripEnabled(false);
 }
 
 /* ---------------------------------------------------------------------------
@@ -597,56 +670,8 @@ void MainWindow::useShader(int shader)
 {
     glView->curTrackShader = shader;
     glView->hasChanged = true;
-    switch(shader) {
-    case 0:
-        ui->actionUseShader0->setChecked(true);
-        ui->actionUseShader1->setChecked(false);
-        ui->actionUseShader2->setChecked(false);
-        ui->actionUseShader3->setChecked(false);
-        ui->actionUseShader4->setChecked(false);
-        ui->actionUseShader5->setChecked(false);
-        break;
-    case 1:
-        ui->actionUseShader0->setChecked(false);
-        ui->actionUseShader1->setChecked(true);
-        ui->actionUseShader2->setChecked(false);
-        ui->actionUseShader3->setChecked(false);
-        ui->actionUseShader4->setChecked(false);
-        ui->actionUseShader5->setChecked(false);
-        break;
-    case 2:
-        ui->actionUseShader0->setChecked(false);
-        ui->actionUseShader1->setChecked(false);
-        ui->actionUseShader2->setChecked(true);
-        ui->actionUseShader3->setChecked(false);
-        ui->actionUseShader4->setChecked(false);
-        ui->actionUseShader5->setChecked(false);
-        break;
-    case 3:
-        ui->actionUseShader0->setChecked(false);
-        ui->actionUseShader1->setChecked(false);
-        ui->actionUseShader2->setChecked(false);
-        ui->actionUseShader3->setChecked(true);
-        ui->actionUseShader4->setChecked(false);
-        ui->actionUseShader5->setChecked(false);
-        break;
-    case 4:
-        ui->actionUseShader0->setChecked(false);
-        ui->actionUseShader1->setChecked(false);
-        ui->actionUseShader2->setChecked(false);
-        ui->actionUseShader3->setChecked(false);
-        ui->actionUseShader4->setChecked(true);
-        ui->actionUseShader5->setChecked(false);
-        break;
-    case 5:
-        ui->actionUseShader0->setChecked(false);
-        ui->actionUseShader1->setChecked(false);
-        ui->actionUseShader2->setChecked(false);
-        ui->actionUseShader3->setChecked(false);
-        ui->actionUseShader4->setChecked(false);
-        ui->actionUseShader5->setChecked(true);
-        break;
-    }
+    shaderActions().at(shader)->setChecked(true);   // unchecks the others
+    shaderBox->setCurrentIndex(shader);
 }
 
 void MainWindow::showCurInfoPanel()
@@ -699,38 +724,38 @@ void MainWindow::updateInfoPanel(mnode* lastnode)
     if(worldPos.x >= 0.f) str1.prepend('+');
     if(worldPos.y >= 0.f) str2.prepend('+');
     if(worldPos.z >= 0.f) str3.prepend('+');
-    ui->infoPosLabel->setText(QString("X: ").append(str1).append(mOptions->getLengthString()).append(QString("  Y: ")).append(str2).append(mOptions->getLengthString()).append(QString("  Z: ")).append(str3).append(mOptions->getLengthString()));
+    ui->infoPosLabel->setText(QString("%1 / %2 / %3 %4").arg(str1, str2, str3, mOptions->getLengthString()));
 
     str1 = QString::number(lastnode->fVel*mOptions->getSpeedFactor(), 'f', 3);
     if(lastnode->fVel >= 0.f) str1.prepend('+');
-    ui->infoSpeedLabel->setText(QString("Speed: ").append(str1).append(mOptions->getSpeedString()));
+    ui->infoSpeedLabel->setText(str1 + " " + mOptions->getSpeedString());
 
     str1 = QString::number(lastnode->getDirection()+curTrack()->startYaw, 'f', 3);
     str2 = QString::number(lastnode->getYawChange(), 'f', 3);
     if(!str1.startsWith('-')) str1.prepend('+');
     if(!str2.startsWith('-')) str2.prepend('+');
-    ui->infoDirLabel->setText(QString("Yaw: ").append(str1).append(QString("%1 (").arg(QChar(0xb0))).append(str2).append(QString("%1/s)").arg(QChar(0xb0))));
+    ui->infoDirLabel->setText(QString("%1%3 (%2%3/s)").arg(str1, str2, QString(QChar(0xb0))));
 
     str1 = QString::number(lastnode->getPitch(), 'f', 3);
     str2 = QString::number(lastnode->getPitchChange(), 'f', 3);
     if(!str1.startsWith('-')) str1.prepend('+');
     if(!str2.startsWith('-')) str2.prepend('+');
-    ui->infoPitchLabel->setText(QString("Pitch: ").append(str1).append(QString("%1 (").arg(QChar(0xb0))).append(str2).append(QString("%1/s)").arg(QChar(0xb0))));
+    ui->infoPitchLabel->setText(QString("%1%3 (%2%3/s)").arg(str1, str2, QString(QChar(0xb0))));
 
     float temp = (lastnode->fRollSpeed + lastnode->fSmoothSpeed);
     str1 = QString::number(lastnode->fRoll, 'f', 3);
     str2 = QString::number(temp, 'f', 3);
     if(!str1.startsWith('-')) str1.prepend('+');
     if(!str2.startsWith('-')) str2.prepend('+');
-    ui->infoRollLabel->setText(QString("Roll: ").append(str1).append(QString("%1 (").arg(QChar(0xb0))).append(str2).append(QString("%1/s)").arg(QChar(0xb0))));
+    ui->infoRollLabel->setText(QString("%1%3 (%2%3/s)").arg(str1, str2, QString(QChar(0xb0))));
 
 
     str1 = QString::number(lastnode->forceNormal + lastnode->smoothNormal, 'f', 3);
     str2 = QString::number(lastnode->forceLateral + lastnode->smoothLateral, 'f', 3);
     if(!str1.startsWith('-')) str1.prepend('+');
     if(!str2.startsWith('-')) str2.prepend('+');
-    ui->infoNormalLabel->setText(QString("y-Accel: ").append(str1).append(QString("g")));
-    ui->infoLateralLabel->setText(QString("x-Accel: ").append(str2).append(QString("g")));
+    ui->infoNormalLabel->setText(str1 + " g");
+    ui->infoLateralLabel->setText(str2 + " g");
 }
 
 void MainWindow::setUndoButtons()
@@ -820,6 +845,7 @@ void MainWindow::on_tabChooser_currentChanged(int index)
     phantomChanges = true;
 
     if(mGraphWidget) {
+        if(mGraphWidget->isVisible()) graphHeight = mGraphWidget->height();
         mGraphWidget->setParent(NULL);
         mGraphWidget = NULL;
     }
@@ -830,12 +856,7 @@ void MainWindow::on_tabChooser_currentChanged(int index)
         ui->vertSplitter->insertWidget(1, mGraphWidget);
         mGraphWidget->show();
         mGraphWidget->update();
-        ui->tabChooser->setCurrentIndex(0); // go to index 0 to apply size changes
-        for(int i = 0; i < ui->tabChooser->count(); ++i) {
-            ui->tabChooser->widget(i)->setGeometry(0, 0, ui->tabChooser->widget(i)->width(), ui->tabChooser->widget(i)->height()-150);
-        }
-        ui->tabChooser->setGeometry(0, 0, ui->tabChooser->width(), ui->tabChooser->height()-150);
-        ui->tabChooser->setCurrentIndex(index);
+        ui->vertSplitter->setSizes({ ui->vertSplitter->height() - graphHeight, graphHeight });
     }
     setUndoButtons();
     phantomChanges = false;
@@ -876,8 +897,8 @@ void MainWindow::showMessage(QString msg, int msec)
 
 void MainWindow::hideAll()
 {
-    ui->centralWidget->layout()->setContentsMargins(0, 0, 0, 0);
     ui->menuBar->hide();
+    ui->mainToolBar->hide();
     ui->infoFrame->hide();
     if(mGraphWidget) mGraphWidget->hide();
     ui->tabFrame->hide();
@@ -886,8 +907,8 @@ void MainWindow::hideAll()
 
 void MainWindow::showAll()
 {
-    ui->centralWidget->layout()->setContentsMargins(9, 9, 9, 9);
     ui->menuBar->show();
+    ui->mainToolBar->show();
     ui->infoFrame->show();
     if(mGraphWidget) mGraphWidget->show();
     ui->tabFrame->show();

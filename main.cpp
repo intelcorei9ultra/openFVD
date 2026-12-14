@@ -22,12 +22,19 @@
 #include <QTextStream>
 #include <QDir>
 #include <QStandardPaths>
+#include <QDialog>
+#include <QIcon>
+#include <QTabWidget>
+#include <QTreeWidgetItem>
 #include <QImage>
 #include <QTimer>
 #include "trackmesh.h"
 #include "optionsmenu.h"
 #include "mainwindow.h"
 #include "lenassert.h"
+#include "theme.h"
+#include "trackwidget.h"
+#include "graphwidget.h"
 
 QApplication* application;
 
@@ -79,17 +86,84 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &, const QString 
     fclose(log);
 }
 
+// Developer option --grab-ui: saves images of the main window in its different
+// states and of every dialog, without showing any of them.
+class HideDialogs : public QObject
+{
+public:
+    bool eventFilter(QObject* object, QEvent* event) override
+    {
+        QDialog* dialog = event->type() == QEvent::Polish ? qobject_cast<QDialog*>(object) : NULL;
+        if(dialog) dialog->setAttribute(Qt::WA_DontShowOnScreen);
+        return false;
+    }
+};
+
+static void grabUi(MainWindow& w, const QString& folder)
+{
+    HideDialogs hider;
+    qApp->installEventFilter(&hider);
+    QDir().mkpath(folder);
+    const auto save = [&](QWidget& widget, const QString& name) {
+        QCoreApplication::processEvents();
+        const bool ok = widget.grab().save(folder + "/" + name + ".png");
+        fprintf(stderr, ok ? "saved %s\n" : "could not save %s\n", qPrintable(name));
+    };
+
+    save(w, "project");
+    const QList<trackHandler*> tracks = w.getTrackList();
+    if(tracks.isEmpty()) return;
+    trackWidget* panel = tracks[0]->trackWidgetItem;
+    track* data = tracks[0]->trackData;
+    w.openTab(tracks[0]);
+    if(data->lSections.isEmpty()) {
+        for(secType type : { straight, curved, forced, geometric }) panel->addSection(type);
+    }
+    save(w, "track");
+    panel->setSelection(-1);    // the anchor
+    save(w, "section-anchor");
+    QList<int> seen;
+    for(int i = 0; i < data->lSections.size(); ++i) {
+        const int type = data->lSections[i]->type;
+        if(seen.contains(type)) continue;
+        seen.append(type);
+        panel->setSelection(i);
+        tracks[0]->graphWidgetItem->changeSelection(data->lSections[i]->rollFunc->funcList[0]);
+        tracks[0]->graphWidgetItem->selectionChanged();
+        save(w, QString("section-%1").arg(type));
+    }
+
+    QMetaObject::invokeMethod(panel, "on_smoothButton_released");
+    tracks[0]->listItem->setSelected(true);
+    QMetaObject::invokeMethod(w.project, "on_propertyButton_released");
+    QMetaObject::invokeMethod(&w, "on_actionExportAs_triggered");
+    QMetaObject::invokeMethod(&w, "on_actionExport_Model_As_triggered");
+    w.on_actionConversion_Panel_triggered();
+    w.on_actionOptions_triggered();
+    for(QWidget* widget : QApplication::topLevelWidgets()) {
+        if(widget->isVisible() && qobject_cast<QDialog*>(widget)) {
+            save(*widget, widget->objectName());
+            if(QTabWidget* pages = widget->findChild<QTabWidget*>()) {
+                pages->setCurrentIndex(1);
+                save(*widget, widget->objectName() + "-2");
+            }
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     application = new QApplication(argc, argv);
     // Fixes the per-user folders (settings, log, autosave) whatever the
     // executable is called by a package.
     QCoreApplication::setApplicationName("FVD");
+    QApplication::setWindowIcon(QIcon(":/fvd.ico"));
 #ifndef Q_OS_MAC
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dataDir);
     // A --grab run must not overwrite the log of an FVD++ that is open.
-    const bool grabbing = QCoreApplication::arguments().contains("--grab");
+    const bool grabbing = QCoreApplication::arguments().contains("--grab")
+                          || QCoreApplication::arguments().contains("--grab-ui");
     logPath = QFile::encodeName(dataDir + (grabbing ? "/fvd-grab.log" : "/fvd.log"));
 
     FILE* log = fopen(logPath.constData(), "w");
@@ -103,6 +177,9 @@ int main(int argc, char *argv[])
     // Developer options (not shown anywhere): render one frame of a project to
     // an image without showing a window, e.g.
     //   FVD.exe track.fvd --grab out.png --shadows 1 --track-style :/track_styles/... --camera x,y,z,tx,ty,tz
+    // or an image of the main window and of every dialog:
+    //   FVD.exe track.fvd --grab-ui folder --theme nord
+    QString uiFolder, uiTheme;
     QString projectFile, grabFile, grabStyle, grabClearance, grabCamera;
     int grabShadows = -1, grabWidth = 1280, grabHeight = 720;
     const QStringList args = QCoreApplication::arguments();
@@ -110,6 +187,8 @@ int main(int argc, char *argv[])
         const QString& a = args[i];
         const bool hasValue = i+1 < args.size();
         if(a == "--grab" && hasValue) grabFile = args[++i];
+        else if(a == "--grab-ui" && hasValue) uiFolder = args[++i];
+        else if(a == "--theme" && hasValue) uiTheme = args[++i];
         else if(a == "--shadows" && hasValue) grabShadows = args[++i].toInt();
         else if(a == "--track-style" && hasValue) grabStyle = args[++i];
         else if(a == "--clearance" && hasValue) grabClearance = args[++i];
@@ -120,7 +199,7 @@ int main(int argc, char *argv[])
         }
         else if(a.endsWith(".fvd", Qt::CaseInsensitive)) projectFile = a;
     }
-    MainWindow::quietMode = !grabFile.isEmpty();
+    MainWindow::quietMode = !grabFile.isEmpty() || !uiFolder.isEmpty();
 
     MainWindow w;
     if(MainWindow::quietMode) {
@@ -151,7 +230,11 @@ int main(int argc, char *argv[])
         } else {
             glView->frameAllTracks();
         }
-        QTimer::singleShot(1500, [grabFile]() {
+        if(!uiFolder.isEmpty()) {
+            if(!uiTheme.isEmpty()) Theme::apply(Theme::fromKey(uiTheme));
+            QTimer::singleShot(1500, [&w, uiFolder]() { grabUi(w, uiFolder); QCoreApplication::exit(0); });
+        }
+        else QTimer::singleShot(1500, [grabFile]() {
             const QImage image = glView->grabFramebuffer();
             const bool ok = !image.isNull() && image.save(grabFile);
             fprintf(stderr, ok ? "saved %s\n" : "could not save %s\n", qPrintable(grabFile));

@@ -27,8 +27,7 @@
 #include "trackmesh.h"
 #include "theme.h"
 #include <QComboBox>
-#include <QGridLayout>
-#include <QLabel>
+#include <QPushButton>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -36,6 +35,42 @@
 
 extern MainWindow* gloParent;
 extern glViewWidget* glView;
+
+namespace
+{
+// Graph colors by function: line and fill, then the same for the selected
+// transition. Mid tones that can be read on dark and light themes.
+const QRgb defaultGraphColors[5][2] = {
+    { 0xffe05252, 0xffff8a80 },     // roll
+    { 0xff4c8dff, 0xff8ab4ff },     // normal force
+    { 0xff35b06b, 0xff6fe3a0 },     // lateral force
+    { 0xff1fb0bd, 0xff5ee6f2 },     // pitch
+    { 0xffd39a1e, 0xffffcf5c }      // yaw
+};
+// What versions before the modern GUI wrote on their first start.
+const QRgb oldGraphColors[5][2] = {
+    { 0xff780000, 0xffff0000 }, { 0xff000078, 0xff0000ff }, { 0xff007800, 0xff00ff00 },
+    { 0xff007878, 0xff00ffff }, { 0xff787800, 0xffffff00 }
+};
+
+void setGraphColors(QColor* colors, const QRgb (&defaults)[2])
+{
+    for(int i = 0; i < 4; ++i) {
+        colors[i] = QColor(defaults[i/2]);
+        if(i % 2) colors[i].setAlpha(25);
+    }
+}
+
+bool hasGraphColors(const QColor* colors, const QRgb (&defaults)[2])
+{
+    QColor expected[4];
+    setGraphColors(expected, defaults);
+    for(int i = 0; i < 4; ++i) {
+        if(colors[i].rgba() != expected[i].rgba()) return false;
+    }
+    return true;
+}
+}
 
 optionsMenu::optionsMenu(QWidget *parent) :
     QDialog(parent),
@@ -45,11 +80,7 @@ optionsMenu::optionsMenu(QWidget *parent) :
     phantomChanges = false;
     theme = Theme::Default;  // older options files have no theme entry
 
-#ifdef Q_OS_MAC
-    this->setFixedSize(700, 700);
-    this->setMinimumSize(700, 700);
-    this->setMaximumSize(700, 700);
-#endif
+    QColor* const graphColors[5] = { rollColor, normColor, latColor, pitchColor, yawColor };
 
     // Per-user settings: the program folder is read-only once installed.
     // Older versions kept options.cfg next to the executable; take that over once.
@@ -68,7 +99,7 @@ optionsMenu::optionsMenu(QWidget *parent) :
         drawGrid = true;
         backgroundColor = QColor(80, 140, 160);
 #ifndef Q_OS_MAC // on Win / Unix
-        glPolicy = 0;
+        glPolicy = 0;   // unused, kept for the options file format
 #endif
 #ifdef Q_OS_MAC
         glPolicy = 1;
@@ -76,103 +107,30 @@ optionsMenu::optionsMenu(QWidget *parent) :
         meshQuality = 1;
         shadowQuality = 1;
         fov = 90.0;
-        rollColor[0] = QColor(120, 0, 0, 255);
-        rollColor[1] = QColor(120, 0, 0, 25);
-        rollColor[2] = QColor(255, 0, 0, 255);
-        rollColor[3] = QColor(255, 0, 0, 25);
-        normColor[0] = QColor(0, 0, 120, 255);
-        normColor[1] = QColor(0, 0, 120, 25);
-        normColor[2] = QColor(0, 0, 255, 255);
-        normColor[3] = QColor(0, 0, 255, 25);
-        latColor[0] = QColor(0, 120, 0, 255);
-        latColor[1] = QColor(0, 120, 0, 25);
-        latColor[2] = QColor(0, 255, 0, 255);
-        latColor[3] = QColor(0, 255, 0, 25);
-        pitchColor[0] = QColor(0, 120, 120, 255);
-        pitchColor[1] = QColor(0, 120, 120, 25);
-        pitchColor[2] = QColor(0, 255, 255, 255);
-        pitchColor[3] = QColor(0, 255, 255, 25);
-        yawColor[0] = QColor(120, 120, 0, 255);
-        yawColor[1] = QColor(120, 120, 0, 25);
-        yawColor[2] = QColor(255, 255, 0, 255);
-        yawColor[3] = QColor(255, 255, 0, 25);
+        for(int i = 0; i < 5; ++i) setGraphColors(graphColors[i], defaultGraphColors[i]);
         saveToOptionsFile();
     }
+    // The old defaults are hardly visible on a dark theme. Colors that were
+    // chosen by the user stay.
+    for(int i = 0; i < 5; ++i) {
+        if(hasGraphColors(graphColors[i], oldGraphColors[i])) setGraphColors(graphColors[i], defaultGraphColors[i]);
+    }
+
+    // Before any widget exists, so that all of them are set up for the style.
+    Theme::apply(theme);
 
     ui->setupUi(this);
 
-    // The OpenGL version choice no longer applies: the 3D view always uses Vulkan.
-    // glPolicy is still read and written so existing options files keep working.
-    ui->distanceLabel_2->setVisible(false);
-    ui->glBox->setVisible(false);
-
-    // GUI theme picker, added below the existing rows of the general options grid.
-    QLabel* themeLabel = new QLabel(QString("GUI theme"), this);
-    themeLabel->setFont(ui->distanceLabel_2->font());
-    themeLabel->setAlignment(Qt::AlignCenter);
-    themeBox = new QComboBox(this);
-    themeBox->addItems(Theme::names());
-    themeBox->setMaxVisibleItems(Theme::count());
-    const int themeRow = ui->gridLayout_3->rowCount();
-    ui->gridLayout_3->addWidget(themeLabel, themeRow, 0);
-    ui->gridLayout_3->addWidget(themeBox, themeRow, 1, 1, 3);
-    themeBox->setCurrentIndex(theme);
+    ui->themeBox->addItems(Theme::names());
+    ui->themeBox->setCurrentIndex(theme);
     themeOnOpen = theme;
-    connect(themeBox, &QComboBox::currentIndexChanged, this, &optionsMenu::onThemeBox_currentIndexChanged);
+    connect(ui->themeBox, &QComboBox::currentIndexChanged, this, &optionsMenu::onThemeBox_currentIndexChanged);
     connect(this, &QDialog::rejected, this, &optionsMenu::onRejected);
-    Theme::apply(theme);
 
     ui->gridBox->setChecked(drawGrid);
 
     colorPicker = new QColorDialog(this);
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    QPalette palette = ui->rollColor0->palette();
-    palette.setColor(QPalette::ButtonText, backgroundColor);
-    ui->backgroundButton->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, rollColor[0]);
-    ui->rollColor0->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, rollColor[1]);
-    ui->rollColor1->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, rollColor[2]);
-    ui->rollColor2->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, rollColor[3]);
-    ui->rollColor3->setPalette(palette);
-
-    palette.setColor(QPalette::ButtonText, normColor[0]);
-    ui->normColor0->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, normColor[1]);
-    ui->normColor1->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, normColor[2]);
-    ui->normColor2->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, normColor[3]);
-    ui->normColor3->setPalette(palette);
-
-    palette.setColor(QPalette::ButtonText, latColor[0]);
-    ui->latColor0->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, latColor[1]);
-    ui->latColor1->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, latColor[2]);
-    ui->latColor2->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, latColor[3]);
-    ui->latColor3->setPalette(palette);
-
-    palette.setColor(QPalette::ButtonText, pitchColor[0]);
-    ui->pitchColor0->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, pitchColor[1]);
-    ui->pitchColor1->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, pitchColor[2]);
-    ui->pitchColor2->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, pitchColor[3]);
-    ui->pitchColor3->setPalette(palette);
-
-    palette.setColor(QPalette::ButtonText, yawColor[0]);
-    ui->yawColor0->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, yawColor[1]);
-    ui->yawColor1->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, yawColor[2]);
-    ui->yawColor2->setPalette(palette);
-    palette.setColor(QPalette::ButtonText, yawColor[3]);
-    ui->yawColor3->setPalette(palette);
+    setupColorButtons();
 
     phantomChanges = true;
     ui->fovBox->setValue(fov);
@@ -181,12 +139,6 @@ optionsMenu::optionsMenu(QWidget *parent) :
     ui->meshQualityBox->setCurrentIndex(meshQuality);
     phantomChanges = false;
     this->ui->measureBox->setCurrentIndex(measures);
-#ifndef Q_OS_MAC // on Win / Unix
-    this->ui->glBox->setCurrentIndex(glPolicy);
-#endif
-#ifdef Q_OS_MAC
-    this->ui->glBox->setCurrentIndex(glPolicy-1);
-#endif
 }
 
 optionsMenu::~optionsMenu()
@@ -266,304 +218,41 @@ double optionsMenu::getLengthFactor()
     }
 }
 
-void optionsMenu::on_rollColor0_clicked()
+void optionsMenu::setupColorButtons()
 {
+    colorButtons = {
+        { ui->rollColor0, &rollColor[0] }, { ui->rollColor1, &rollColor[1] },
+        { ui->rollColor2, &rollColor[2] }, { ui->rollColor3, &rollColor[3] },
+        { ui->normColor0, &normColor[0] }, { ui->normColor1, &normColor[1] },
+        { ui->normColor2, &normColor[2] }, { ui->normColor3, &normColor[3] },
+        { ui->latColor0, &latColor[0] }, { ui->latColor1, &latColor[1] },
+        { ui->latColor2, &latColor[2] }, { ui->latColor3, &latColor[3] },
+        { ui->pitchColor0, &pitchColor[0] }, { ui->pitchColor1, &pitchColor[1] },
+        { ui->pitchColor2, &pitchColor[2] }, { ui->pitchColor3, &pitchColor[3] },
+        { ui->yawColor0, &yawColor[0] }, { ui->yawColor1, &yawColor[1] },
+        { ui->yawColor2, &yawColor[2] }, { ui->yawColor3, &yawColor[3] }
+    };
+    pickedColor = -1;
+    for(int i = 0; i < colorButtons.size(); ++i) {
+        Theme::setSwatch(colorButtons[i].button, *colorButtons[i].color);
+        connect(colorButtons[i].button, &QPushButton::clicked, this, [this, i]() { pickColor(i); });
+    }
+    Theme::setSwatch(ui->backgroundButton, backgroundColor);
+}
+
+void optionsMenu::pickColor(int index)
+{
+    pickedColor = index;
     colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(rollColor[0]);
-    colorPicker->open(this, SLOT(onRollColor0_received()));
+    colorPicker->setCurrentColor(*colorButtons[index].color);
+    colorPicker->open(this, SLOT(onColorPicked()));
 }
 
-void optionsMenu::onRollColor0_received()
+void optionsMenu::onColorPicked()
 {
-    rollColor[0] = colorPicker->selectedColor();
-    QPalette palette = ui->rollColor0->palette();
-    palette.setColor(QPalette::ButtonText, rollColor[0]);
-    ui->rollColor0->setPalette(palette);
-}
-
-void optionsMenu::on_rollColor1_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(rollColor[1]);
-    colorPicker->open(this, SLOT(onRollColor1_received()));
-}
-
-void optionsMenu::onRollColor1_received()
-{
-    rollColor[1] = colorPicker->selectedColor();
-    QPalette palette = ui->rollColor1->palette();
-    palette.setColor(QPalette::ButtonText, rollColor[1]);
-    ui->rollColor1->setPalette(palette);
-}
-
-void optionsMenu::on_rollColor2_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(rollColor[2]);
-    colorPicker->open(this, SLOT(onRollColor2_received()));
-}
-
-void optionsMenu::onRollColor2_received()
-{
-    rollColor[2] = colorPicker->selectedColor();
-    QPalette palette = ui->rollColor2->palette();
-    palette.setColor(QPalette::ButtonText, rollColor[2]);
-    ui->rollColor2->setPalette(palette);
-}
-
-void optionsMenu::on_rollColor3_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(rollColor[3]);
-    colorPicker->open(this, SLOT(onRollColor3_received()));
-}
-
-void optionsMenu::onRollColor3_received()
-{
-    rollColor[3] = colorPicker->selectedColor();
-    QPalette palette = ui->rollColor3->palette();
-    palette.setColor(QPalette::ButtonText, rollColor[3]);
-    ui->rollColor3->setPalette(palette);
-}
-
-void optionsMenu::on_normColor0_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(normColor[0]);
-    colorPicker->open(this, SLOT(onNormColor0_received()));
-}
-
-void optionsMenu::onNormColor0_received()
-{
-    normColor[0] = colorPicker->selectedColor();
-    QPalette palette = ui->normColor0->palette();
-    palette.setColor(QPalette::ButtonText, normColor[0]);
-    ui->normColor0->setPalette(palette);
-}
-
-void optionsMenu::on_normColor1_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(normColor[1]);
-    colorPicker->open(this, SLOT(onNormColor1_received()));
-}
-
-void optionsMenu::onNormColor1_received()
-{
-    normColor[1] = colorPicker->selectedColor();
-    QPalette palette = ui->normColor1->palette();
-    palette.setColor(QPalette::ButtonText, normColor[1]);
-    ui->normColor1->setPalette(palette);
-}
-
-void optionsMenu::on_normColor2_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(normColor[2]);
-    colorPicker->open(this, SLOT(onNormColor2_received()));
-}
-
-void optionsMenu::onNormColor2_received()
-{
-    normColor[2] = colorPicker->selectedColor();
-    QPalette palette = ui->normColor2->palette();
-    palette.setColor(QPalette::ButtonText, normColor[2]);
-    ui->normColor2->setPalette(palette);
-}
-
-void optionsMenu::on_normColor3_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(normColor[3]);
-    colorPicker->open(this, SLOT(onNormColor3_received()));
-}
-
-void optionsMenu::onNormColor3_received()
-{
-    normColor[3] = colorPicker->selectedColor();
-    QPalette palette = ui->normColor3->palette();
-    palette.setColor(QPalette::ButtonText, normColor[3]);
-    ui->normColor3->setPalette(palette);
-}
-
-void optionsMenu::on_latColor0_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(latColor[0]);
-    colorPicker->open(this, SLOT(onLatColor0_received()));
-}
-
-void optionsMenu::onLatColor0_received()
-{
-    latColor[0] = colorPicker->selectedColor();
-    QPalette palette = ui->latColor0->palette();
-    palette.setColor(QPalette::ButtonText, latColor[0]);
-    ui->latColor0->setPalette(palette);
-}
-
-void optionsMenu::on_latColor1_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(latColor[1]);
-    colorPicker->open(this, SLOT(onLatColor1_received()));
-}
-
-void optionsMenu::onLatColor1_received()
-{
-    latColor[1] = colorPicker->selectedColor();
-    QPalette palette = ui->latColor1->palette();
-    palette.setColor(QPalette::ButtonText, latColor[1]);
-    ui->latColor1->setPalette(palette);
-}
-
-void optionsMenu::on_latColor2_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(latColor[2]);
-    colorPicker->open(this, SLOT(onLatColor2_received()));
-}
-
-void optionsMenu::onLatColor2_received()
-{
-    latColor[2] = colorPicker->selectedColor();
-    QPalette palette = ui->latColor2->palette();
-    palette.setColor(QPalette::ButtonText, latColor[2]);
-    ui->latColor2->setPalette(palette);
-}
-
-void optionsMenu::on_latColor3_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(latColor[3]);
-    colorPicker->open(this, SLOT(onLatColor3_received()));
-}
-
-void optionsMenu::onLatColor3_received()
-{
-    latColor[3] = colorPicker->selectedColor();
-    QPalette palette = ui->latColor3->palette();
-    palette.setColor(QPalette::ButtonText, latColor[3]);
-    ui->latColor3->setPalette(palette);
-}
-
-void optionsMenu::on_pitchColor0_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(pitchColor[0]);
-    colorPicker->open(this, SLOT(onPitchColor0_received()));
-}
-
-void optionsMenu::onPitchColor0_received()
-{
-    pitchColor[0] = colorPicker->selectedColor();
-    QPalette palette = ui->pitchColor0->palette();
-    palette.setColor(QPalette::ButtonText, pitchColor[0]);
-    ui->pitchColor0->setPalette(palette);
-}
-
-void optionsMenu::on_pitchColor1_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(pitchColor[1]);
-    colorPicker->open(this, SLOT(onPitchColor1_received()));
-}
-
-void optionsMenu::onPitchColor1_received()
-{
-    pitchColor[1] = colorPicker->selectedColor();
-    QPalette palette = ui->pitchColor1->palette();
-    palette.setColor(QPalette::ButtonText, pitchColor[1]);
-    ui->pitchColor1->setPalette(palette);
-}
-
-void optionsMenu::on_pitchColor2_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(pitchColor[2]);
-    colorPicker->open(this, SLOT(onPitchColor2_received()));
-}
-
-void optionsMenu::onPitchColor2_received()
-{
-    pitchColor[2] = colorPicker->selectedColor();
-    QPalette palette = ui->pitchColor2->palette();
-    palette.setColor(QPalette::ButtonText, pitchColor[2]);
-    ui->pitchColor2->setPalette(palette);
-}
-
-void optionsMenu::on_pitchColor3_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(pitchColor[3]);
-    colorPicker->open(this, SLOT(onPitchColor3_received()));
-}
-
-void optionsMenu::onPitchColor3_received()
-{
-    pitchColor[3] = colorPicker->selectedColor();
-    QPalette palette = ui->pitchColor3->palette();
-    palette.setColor(QPalette::ButtonText, pitchColor[3]);
-    ui->pitchColor3->setPalette(palette);
-}
-
-void optionsMenu::on_yawColor0_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(yawColor[0]);
-    colorPicker->open(this, SLOT(onYawColor0_received()));
-}
-
-void optionsMenu::onYawColor0_received()
-{
-    yawColor[0] = colorPicker->selectedColor();
-    QPalette palette = ui->yawColor0->palette();
-    palette.setColor(QPalette::ButtonText, yawColor[0]);
-    ui->yawColor0->setPalette(palette);
-}
-
-void optionsMenu::on_yawColor1_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(yawColor[1]);
-    colorPicker->open(this, SLOT(onYawColor1_received()));
-}
-
-void optionsMenu::onYawColor1_received()
-{
-    yawColor[1] = colorPicker->selectedColor();
-    QPalette palette = ui->yawColor1->palette();
-    palette.setColor(QPalette::ButtonText, yawColor[1]);
-    ui->yawColor1->setPalette(palette);
-}
-
-void optionsMenu::on_yawColor2_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(yawColor[2]);
-    colorPicker->open(this, SLOT(onYawColor2_received()));
-}
-
-void optionsMenu::onYawColor2_received()
-{
-    yawColor[2] = colorPicker->selectedColor();
-    QPalette palette = ui->yawColor2->palette();
-    palette.setColor(QPalette::ButtonText, yawColor[2]);
-    ui->yawColor2->setPalette(palette);
-}
-
-void optionsMenu::on_yawColor3_clicked()
-{
-    colorPicker->setOption(QColorDialog::ShowAlphaChannel, true);
-    colorPicker->setCurrentColor(yawColor[3]);
-    colorPicker->open(this, SLOT(onYawColor3_received()));
-}
-
-void optionsMenu::onYawColor3_received()
-{
-    yawColor[3] = colorPicker->selectedColor();
-    QPalette palette = ui->yawColor3->palette();
-    palette.setColor(QPalette::ButtonText, yawColor[3]);
-    ui->yawColor3->setPalette(palette);
+    const ColorButton& picked = colorButtons[pickedColor];
+    *picked.color = colorPicker->selectedColor();
+    Theme::setSwatch(picked.button, *picked.color);
 }
 
 void optionsMenu::on_buttonBox_accepted()
@@ -964,7 +653,7 @@ void optionsMenu::onRejected()
 {
     if(theme == themeOnOpen) return;
     theme = themeOnOpen;
-    themeBox->setCurrentIndex(theme);
+    ui->themeBox->setCurrentIndex(theme);
 }
 
 void optionsMenu::on_measureBox_currentIndexChanged(int index)
@@ -972,22 +661,9 @@ void optionsMenu::on_measureBox_currentIndexChanged(int index)
     measures = index;
 }
 
-#ifndef Q_OS_MAC // on Win / Unix
-void optionsMenu::on_glBox_currentIndexChanged(int index)
-{
-    glPolicy = index;
-}
-#endif
-#ifdef Q_OS_MAC
-void optionsMenu::on_glBox_currentIndexChanged(int index)
-{
-    glPolicy = ++index;
-}
-#endif
-
 void optionsMenu::setGLVersionString(QString version)
 {
-    this->ui->glInfoLabel->setText(QString("graphics device:     ").append(version));
+    this->ui->glInfoLabel->setText(QString("Graphics device: ").append(version));
 }
 
 void optionsMenu::on_backgroundButton_released()
@@ -1001,9 +677,7 @@ void optionsMenu::onbackgroundColor_received()
 {
     glView->setBackgroundColor(colorPicker->selectedColor());
     backgroundColor = colorPicker->selectedColor();
-    QPalette palette = ui->backgroundButton->palette();
-    palette.setColor(QPalette::ButtonText, backgroundColor);
-    ui->backgroundButton->setPalette(palette);
+    Theme::setSwatch(ui->backgroundButton, backgroundColor);
 }
 
 void optionsMenu::on_gridBox_stateChanged(int arg1)

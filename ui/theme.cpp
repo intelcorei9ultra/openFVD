@@ -17,12 +17,13 @@
 */
 
 #include "theme.h"
+#include "modernstyle.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColor>
 #include <QPalette>
-#include <QStyle>
-#include <QStyleFactory>
+
 #include <QStyleHints>
 
 namespace
@@ -44,8 +45,8 @@ struct ThemeDef
 
 // Color values follow each scheme's published palette, mapped onto Qt's palette roles.
 const ThemeDef themes[] = {
-    { "dark",                 "Dark",                 true,  0x2d2d30, 0x1e1e1e, 0x262628, 0xe6e6e6, 0x3a3a3d, 0x3d8ee6, 0xffffff },
-    { "light",                "Light",                false, 0xf0f0f0, 0xffffff, 0xf5f5f5, 0x1e1e1e, 0xe6e6e6, 0x2f6fd6, 0xffffff },
+    { "dark",                 "Dark",                 true,  0x1f2025, 0x18191d, 0x1c1d21, 0xe6e8ec, 0x2b2d34, 0x4a8cff, 0xffffff },
+    { "light",                "Light",                false, 0xf5f6f8, 0xffffff, 0xf9fafb, 0x1d2129, 0xffffff, 0x2f6fed, 0xffffff },
     { "midnight",             "Midnight",             true,  0x1b2233, 0x141a28, 0x1a2133, 0xdce6f5, 0x26304a, 0x2fb5d6, 0x0b101a },
     { "graphite",             "Graphite",             true,  0x232323, 0x191919, 0x202020, 0xe8e8e8, 0x303030, 0xe8862a, 0x111111 },
     { "gruvbox-dark",         "Gruvbox Dark",         true,  0x282828, 0x1d2021, 0x32302f, 0xebdbb2, 0x3c3836, 0xd79921, 0x282828 },
@@ -71,12 +72,6 @@ QColor rgb(unsigned value)
     return QColor((value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff);
 }
 
-QColor mix(const QColor& a, const QColor& b, float t)
-{
-    return QColor::fromRgbF(a.redF()   + (b.redF()   - a.redF())   * t,
-                            a.greenF() + (b.greenF() - a.greenF()) * t,
-                            a.blueF()  + (b.blueF()  - a.blueF())  * t);
-}
 
 QPalette makePalette(const ThemeDef& t)
 {
@@ -85,7 +80,8 @@ QPalette makePalette(const ThemeDef& t)
     const QColor text = rgb(t.text);
     const QColor button = rgb(t.button);
     const QColor highlight = rgb(t.highlight);
-    const QColor disabledText = mix(window, text, 0.45f);
+    const QColor disabledText = Theme::mix(window, text, 0.38f);
+    const QColor mutedText = Theme::mix(window, text, 0.65f);
 
     QPalette p;
     p.setColor(QPalette::Window, window);
@@ -93,19 +89,19 @@ QPalette makePalette(const ThemeDef& t)
     p.setColor(QPalette::Base, base);
     p.setColor(QPalette::AlternateBase, rgb(t.alternateBase));
     p.setColor(QPalette::Text, text);
-    p.setColor(QPalette::PlaceholderText, disabledText);
+    p.setColor(QPalette::PlaceholderText, mutedText);
     p.setColor(QPalette::Button, button);
     p.setColor(QPalette::ButtonText, text);
-    p.setColor(QPalette::BrightText, QColor(0xff, 0x55, 0x55));
+    p.setColor(QPalette::BrightText, t.dark ? QColor(0xff, 0x7b, 0x72) : QColor(0xc6, 0x28, 0x28));
     p.setColor(QPalette::ToolTipBase, button);
     p.setColor(QPalette::ToolTipText, text);
     p.setColor(QPalette::Highlight, highlight);
     p.setColor(QPalette::HighlightedText, rgb(t.highlightedText));
     p.setColor(QPalette::Link, highlight);
-    p.setColor(QPalette::LinkVisited, mix(highlight, text, 0.3f));
+    p.setColor(QPalette::LinkVisited, Theme::mix(highlight, text, 0.3f));
     p.setColor(QPalette::Accent, highlight);
 
-    // Bevel colors used by Fusion for frames, splitters and sliders.
+    // Only for the few things ModernStyle leaves to Fusion.
     p.setColor(QPalette::Light, button.lighter(t.dark ? 130 : 115));
     p.setColor(QPalette::Midlight, button.lighter(t.dark ? 115 : 107));
     p.setColor(QPalette::Mid, button.darker(t.dark ? 120 : 125));
@@ -115,7 +111,7 @@ QPalette makePalette(const ThemeDef& t)
     p.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
     p.setColor(QPalette::Disabled, QPalette::Text, disabledText);
     p.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
-    p.setColor(QPalette::Disabled, QPalette::Highlight, mix(window, highlight, 0.4f));
+    p.setColor(QPalette::Disabled, QPalette::Highlight, Theme::mix(window, highlight, 0.4f));
     p.setColor(QPalette::Disabled, QPalette::HighlightedText, disabledText);
     p.setColor(QPalette::Disabled, QPalette::Base, window);
     return p;
@@ -162,11 +158,51 @@ void Theme::apply(int id)
     currentTheme() = id;
 
     const ThemeDef& t = themes[id];
-    if(QApplication::style()->name().compare("fusion", Qt::CaseInsensitive) != 0)
+    static bool styled = false;
+    if(!styled)
     {
-        QApplication::setStyle(QStyleFactory::create("Fusion"));
+        styled = true;
+        QApplication::setStyle(new ModernStyle);
     }
     // Also switches native window decorations (title bars) to match.
     QGuiApplication::styleHints()->setColorScheme(t.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
     QApplication::setPalette(makePalette(t));
+}
+
+QColor Theme::mix(const QColor& a, const QColor& b, float t)
+{
+    return QColor::fromRgbF(a.redF()   + (b.redF()   - a.redF())   * t,
+                            a.greenF() + (b.greenF() - a.greenF()) * t,
+                            a.blueF()  + (b.blueF()  - a.blueF())  * t);
+}
+
+Theme::Colors Theme::colors(const QPalette& p)
+{
+    // Not the current group: a disabled control sits on the same surfaces.
+    const QPalette::ColorGroup g = QPalette::Active;
+    Colors c;
+    c.window = p.color(g, QPalette::Window);
+    c.field = p.color(g, QPalette::Base);
+    c.text = p.color(g, QPalette::Text);
+    c.button = p.color(g, QPalette::Button);
+    c.accent = p.color(g, QPalette::Highlight);
+    c.accentText = p.color(g, QPalette::HighlightedText);
+    const bool dark = c.window.lightnessF() < c.text.lightnessF();
+    c.card = dark ? mix(c.window, c.text, 0.035f) : mix(c.window, c.field, 0.7f);
+    c.popup = dark ? mix(c.window, c.text, 0.06f) : c.field;
+    c.muted = mix(c.window, c.text, 0.65f);
+    c.disabled = mix(c.window, c.text, 0.38f);
+    c.hover = mix(c.button, c.text, 0.08f);
+    c.pressed = mix(c.button, c.text, 0.16f);
+    c.border = mix(c.window, c.text, 0.15f);
+    c.borderStrong = mix(c.window, c.text, 0.35f);
+    c.selection = mix(c.field, c.accent, dark ? 0.32f : 0.2f);
+    return c;
+}
+
+void Theme::setSwatch(QAbstractButton* button, const QColor& color)
+{
+    button->setProperty("swatch", color);
+    button->setAccessibleName(color.name(QColor::HexArgb));
+    button->update();
 }
