@@ -30,6 +30,7 @@
 #include "saver.h"
 
 #include <fstream>
+#include <functional>
 #include <QStyledItemDelegate>
 
 
@@ -103,6 +104,10 @@ public:
     void showAll();
     void addProject(QString fileName);
     void loadProject(QString fileName);
+
+    // Cloud projects (see cloudclient.h).
+    bool openCloudProject(const QString& name, const QByteArray& data);
+    void saveToCloud(std::function<void(bool ok)> done = nullptr);
 
     void updateProjectWidget();
 
@@ -184,7 +189,10 @@ private:
     Ui::MainWindow *ui;
     void useShader(int shader);
     void setupToolBar();
+    void setupCloud();
+    void uploadCloudCopy(std::function<void(bool ok)> done = nullptr);
     QList<QAction*> shaderActions() const;
+    class CloudDialog* cloudDialog = nullptr;
 
     // Unsaved work: autosave, recovery and saving before close/new/load.
     QByteArray projectFingerprint();

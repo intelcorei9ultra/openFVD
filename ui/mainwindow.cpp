@@ -49,6 +49,11 @@
 #include <QLockFile>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QPointer>
+#include "cloudclient.h"
+#include "clouddialog.h"
 
 MainWindow* gloParent;
 bool MainWindow::quietMode = false;
@@ -85,6 +90,7 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->vertSplitter->setStretchFactor(0, 1);
     graphHeight = 320;
     setupToolBar();
+    setupCloud();
 
     // set up all sub widgets etc
     project = ui->projectTab;
@@ -549,8 +555,116 @@ void MainWindow::on_actionSave_triggered()
     QString output;
     if(writeProjectTo(currentFileName, &output)) {
         markSaved();
+        // A cloud project is saved to its local copy, then uploaded.
+        if(!CloudClient::instance()->projectNameFor(currentFileName).isEmpty()) {
+            uploadCloudCopy();
+            return;
+        }
     }
     ui->statusBar->showMessage(output, 5000);
+}
+
+/* ---------------------------------------------------------------------------
+ *  Cloud projects
+ * ------------------------------------------------------------------------ */
+
+void MainWindow::setupCloud()
+{
+    QAction* browse = new QAction(tr("Cloud Projects..."), this);
+    browse->setShortcut(QKeySequence("Ctrl+Shift+O"));
+    QAction* save = new QAction(tr("Save to Cloud..."), this);
+    save->setShortcut(QKeySequence("Ctrl+Alt+S"));
+    ui->menuFile->insertActions(ui->actionExport, { browse, save });
+    ui->menuFile->insertSeparator(ui->actionExport);
+    connect(browse, &QAction::triggered, this, [this]() {
+        if(!cloudDialog) cloudDialog = new CloudDialog(this);
+        cloudDialog->show();
+        cloudDialog->raise();
+        cloudDialog->activateWindow();
+    });
+    connect(save, &QAction::triggered, this, [this]() { saveToCloud(); });
+}
+
+bool MainWindow::openCloudProject(const QString& name, const QByteArray& data)
+{
+    if(!maybeSave()) return false;
+    const QString path = CloudClient::instance()->cachePath(name);
+    QFile file(path + ".download");
+    if(!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()) {
+        file.close();
+        file.remove();
+        QMessageBox::warning(this, tr("Cloud Projects"), tr("Could not write %1.").arg(path));
+        return false;
+    }
+    file.close();
+    QFile::remove(path);
+    if(!file.rename(path)) {
+        file.remove();
+        QMessageBox::warning(this, tr("Cloud Projects"), tr("Could not write %1.").arg(path));
+        return false;
+    }
+    loadProject(path);
+    return true;
+}
+
+void MainWindow::saveToCloud(std::function<void(bool ok)> done)
+{
+    CloudClient* cloud = CloudClient::instance();
+    if(!cloud->isSignedIn()) {
+        QMessageBox::information(this, tr("Save to Cloud"),
+                                 tr("Sign in under File > Cloud Projects first."));
+        if(done) done(false);
+        return;
+    }
+    QString name = cloud->projectNameFor(currentFileName);
+    if(name.isEmpty()) {
+        name = currentFileName.isEmpty() ? tr("Untitled") : QFileInfo(currentFileName).completeBaseName();
+    }
+    bool ok = false;
+    name = CloudClient::cleanName(QInputDialog::getText(this, tr("Save to Cloud"), tr("Project name"),
+                                                        QLineEdit::Normal, name, &ok));
+    if(!ok || name.isEmpty()) {
+        if(done) done(false);
+        return;
+    }
+    const QString path = cloud->cachePath(name);
+    if(path != currentFileName && QFile::exists(path)
+       && QMessageBox::question(this, tr("Save to Cloud"),
+                                tr("A cloud project named \"%1\" already exists. Replace it?").arg(name))
+          != QMessageBox::Yes) {
+        if(done) done(false);
+        return;
+    }
+    QString output;
+    if(!writeProjectTo(path, &output)) {
+        showMessage(output);
+        if(done) done(false);
+        return;
+    }
+    currentFileName = path;
+    markSaved();
+    uploadCloudCopy(done);
+}
+
+void MainWindow::uploadCloudCopy(std::function<void(bool ok)> done)
+{
+    CloudClient* cloud = CloudClient::instance();
+    const QString name = cloud->projectNameFor(currentFileName);
+    QFile file(currentFileName);
+    if(name.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        if(done) done(false);
+        return;
+    }
+    const QByteArray data = file.readAll();
+    showMessage(tr("Uploading %1 to the cloud...").arg(name), 0);
+    QPointer<MainWindow> self(this);
+    cloud->upload(name, data, [self, name, done](bool ok, const QString& error) {
+        if(self) {
+            if(ok) self->showMessage(tr("Saved %1 to the cloud").arg(name));
+            else self->showMessage(tr("Saved locally, but the upload failed: %1").arg(error), 0);
+        }
+        if(done) done(ok);
+    });
 }
 
 void MainWindow::backupSave()

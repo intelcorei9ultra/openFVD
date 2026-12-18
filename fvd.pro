@@ -38,7 +38,7 @@
 }
 
 CONFIG	+= qt c++17
-QT       += core gui widgets printsupport shadertools
+QT       += core gui widgets printsupport shadertools network
 # QRhi and QShaderBaker headers (rhi/*.h) are only on the include path via the
 # -private modules, as documented for qmake builds.
 QT       += gui-private shadertools-private
@@ -88,6 +88,8 @@ SOURCES += main.cpp\
     ui/projectwidget.cpp \
     ui/optionsmenu.cpp \
     ui/theme.cpp \
+    ui/cloudclient.cpp \
+    ui/clouddialog.cpp \
     ui/modernstyle.cpp \
     ui/icons.cpp \
     ui/objectexporter.cpp \
@@ -133,6 +135,8 @@ HEADERS  += core/undohandler.h \
     ui/projectwidget.h \
     ui/optionsmenu.h \
     ui/theme.h \
+    ui/cloudclient.h \
+    ui/clouddialog.h \
     ui/modernstyle.h \
     ui/icons.h \
     ui/objectexporter.h \
