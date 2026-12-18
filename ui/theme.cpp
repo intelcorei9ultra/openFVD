@@ -79,7 +79,8 @@ QPalette makePalette(const ThemeDef& t)
     const QColor base = rgb(t.base);
     const QColor text = rgb(t.text);
     const QColor button = rgb(t.button);
-    const QColor highlight = rgb(t.highlight);
+    Q_UNUSED(t.highlight);  // minimal look: neutral highlight instead of the scheme's accent
+    const QColor highlight = Theme::mix(base, text, t.dark ? 0.3f : 0.22f);
     const QColor disabledText = Theme::mix(window, text, 0.38f);
     const QColor mutedText = Theme::mix(window, text, 0.65f);
 
@@ -96,7 +97,7 @@ QPalette makePalette(const ThemeDef& t)
     p.setColor(QPalette::ToolTipBase, button);
     p.setColor(QPalette::ToolTipText, text);
     p.setColor(QPalette::Highlight, highlight);
-    p.setColor(QPalette::HighlightedText, rgb(t.highlightedText));
+    p.setColor(QPalette::HighlightedText, text);
     p.setColor(QPalette::Link, highlight);
     p.setColor(QPalette::LinkVisited, Theme::mix(highlight, text, 0.3f));
     p.setColor(QPalette::Accent, highlight);
@@ -185,9 +186,10 @@ Theme::Colors Theme::colors(const QPalette& p)
     c.field = p.color(g, QPalette::Base);
     c.text = p.color(g, QPalette::Text);
     c.button = p.color(g, QPalette::Button);
-    c.accent = p.color(g, QPalette::Highlight);
-    c.accentText = p.color(g, QPalette::HighlightedText);
     const bool dark = c.window.lightnessF() < c.text.lightnessF();
+    // Minimal look: no colored accent, just a stronger shade of the text.
+    c.accent = mix(c.window, c.text, 0.7f);
+    c.accentText = c.window;
     c.card = dark ? mix(c.window, c.text, 0.035f) : mix(c.window, c.field, 0.7f);
     c.popup = dark ? mix(c.window, c.text, 0.06f) : c.field;
     c.muted = mix(c.window, c.text, 0.65f);
@@ -196,7 +198,7 @@ Theme::Colors Theme::colors(const QPalette& p)
     c.pressed = mix(c.button, c.text, 0.16f);
     c.border = mix(c.window, c.text, 0.15f);
     c.borderStrong = mix(c.window, c.text, 0.35f);
-    c.selection = mix(c.field, c.accent, dark ? 0.32f : 0.2f);
+    c.selection = mix(c.field, c.text, dark ? 0.16f : 0.12f);
     return c;
 }
 

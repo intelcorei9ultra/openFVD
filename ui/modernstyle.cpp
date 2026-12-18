@@ -29,6 +29,7 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
 #include <QStyleFactory>
@@ -39,14 +40,14 @@
 
 namespace
 {
-const int ControlHeight = 28;       // buttons, fields, menu entries
-const int RowHeight = 26;           // list rows
-const int FieldPadding = 8;         // text inset of fields
-const int SpinButtonWidth = 18;
-const int ComboArrowWidth = 24;
-const int MenuIconColumn = 30;
-const qreal Radius = 5.;
-const qreal CardRadius = 8.;
+const int ControlHeight = 24;       // buttons, fields, menu entries
+const int RowHeight = 22;           // list rows
+const int FieldPadding = 6;         // text inset of fields
+const int SpinButtonWidth = 16;
+const int ComboArrowWidth = 20;
+const int MenuIconColumn = 26;
+const qreal Radius = 0.;            // square corners everywhere
+const qreal CardRadius = 0.;
 
 bool isOn(const QStyleOption* o, QStyle::StateFlag flag)
 {
@@ -150,6 +151,11 @@ void ModernStyle::polish(QWidget* widget)
         widget->setAttribute(Qt::WA_Hover);
     }
 
+    // Text buttons show only their text.
+    if(QPushButton* button = qobject_cast<QPushButton*>(widget)) {
+        if(!button->text().isEmpty() && !button->icon().isNull()) button->setIcon(QIcon());
+    }
+
     if(QComboBox* box = qobject_cast<QComboBox*>(widget)) {
         if(box->itemDelegate()->inherits("QComboBoxDelegate")) box->setItemDelegate(new ComboDelegate(box));
     }
@@ -165,10 +171,8 @@ void ModernStyle::polish(QWidget* widget)
         if(role == "title") {
             font.setWeight(QFont::DemiBold);
         } else if(role == "caption") {
-            font.setPointSizeF(font.pointSizeF()*0.92);
             label->setForegroundRole(QPalette::PlaceholderText);
         } else if(role == "value") {
-            font.setWeight(QFont::DemiBold);
             font.setFeature("tnum", 1);     // equally wide digits, so values do not jitter
         } else if(role == "warning") {
             label->setForegroundRole(QPalette::BrightText);
@@ -182,26 +186,25 @@ int ModernStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, con
     switch(metric) {
     case PM_DefaultFrameWidth:
         // Wide enough that the rows of a list stay clear of its round corners.
-        if(qobject_cast<const QAbstractItemView*>(widget)) return 3;
         return 1;
-    case PM_ButtonMargin: return 20;
+    case PM_ButtonMargin: return 12;
     case PM_ButtonDefaultIndicator:
     case PM_ButtonShiftHorizontal:
     case PM_ButtonShiftVertical: return 0;
     case PM_IndicatorWidth:
     case PM_IndicatorHeight:
     case PM_ExclusiveIndicatorWidth:
-    case PM_ExclusiveIndicatorHeight: return 16;
-    case PM_CheckBoxLabelSpacing: return 8;
-    case PM_ScrollBarExtent: return 12;
+    case PM_ExclusiveIndicatorHeight: return 13;
+    case PM_CheckBoxLabelSpacing: return 6;
+    case PM_ScrollBarExtent: return 10;
     case PM_ScrollBarSliderMin: return 28;
     case PM_SliderThickness:
     case PM_SliderControlThickness:
-    case PM_SliderLength: return 16;
-    case PM_SplitterWidth: return 7;
+    case PM_SliderLength: return 12;
+    case PM_SplitterWidth: return 5;
     case PM_SmallIconSize:
     case PM_ButtonIconSize: return 16;
-    case PM_ToolBarIconSize: return 18;
+    case PM_ToolBarIconSize: return 16;
     case PM_ToolBarItemSpacing: return 2;
     case PM_ToolBarItemMargin: return 5;
     case PM_ToolBarFrameWidth: return 0;
@@ -213,8 +216,8 @@ int ModernStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, con
     case PM_MenuBarHMargin: return 4;
     case PM_MenuBarVMargin: return 3;
     case PM_MenuBarItemSpacing: return 2;
-    case PM_TabBarTabHSpace: return 26;
-    case PM_TabBarTabVSpace: return 14;
+    case PM_TabBarTabHSpace: return 18;
+    case PM_TabBarTabVSpace: return 10;
     case PM_TabBarTabOverlap:
     case PM_TabBarBaseOverlap:
     case PM_TabBarTabShiftHorizontal:
@@ -246,7 +249,7 @@ QSize ModernStyle::sizeFromContents(ContentsType type, const QStyleOption* optio
     switch(type) {
     case CT_PushButton:
         if(widget && widget->property("swatch").isValid()) return QSize(48, ControlHeight);
-        s = QSize(qMax(size.width() + 22, 64), ControlHeight);
+        s = QSize(qMax(size.width() + 16, 56), ControlHeight);
         break;
     case CT_LineEdit:
         s.setHeight(qMax(s.height(), ControlHeight));
@@ -264,7 +267,7 @@ QSize ModernStyle::sizeFromContents(ContentsType type, const QStyleOption* optio
         s.setHeight(ControlHeight);
         break;
     case CT_ToolButton:
-        s = QSize(qMax(size.width() + 12, 30), qMax(size.height() + 8, 30));
+        s = QSize(qMax(size.width() + 8, 26), qMax(size.height() + 6, 26));
         break;
     case CT_MenuBarItem:
         s = QSize(size.width() + 18, size.height() + 8);
@@ -383,14 +386,14 @@ void ModernStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* op
             drawPanel(p, r, QColor(), isOn(option, State_HasFocus) ? c.accent : hover ? c.text : c.borderStrong);
             return;
         }
+        // Plain outlined buttons; the default one only gets a stronger outline.
         const QStyleOptionButton* button = qstyleoption_cast<const QStyleOptionButton*>(option);
         const bool primary = enabled && button && (button->features & QStyleOptionButton::DefaultButton);
-        if(primary) {
-            drawPanel(p, r, down ? c.accent.darker(115) : hover ? c.accent.lighter(110) : c.accent, QColor());
-        } else if(!enabled) {
-            drawPanel(p, r, c.window, Theme::mix(c.window, c.border, 0.6f));
+        if(!enabled) {
+            drawPanel(p, r, QColor(), Theme::mix(c.window, c.border, 0.6f));
         } else {
-            drawPanel(p, r, down || isOn(option, State_On) ? c.pressed : hover ? c.hover : c.button, c.border);
+            drawPanel(p, r, down || isOn(option, State_On) ? c.pressed : hover ? c.hover : QColor(),
+                      primary ? c.borderStrong : c.border);
         }
         return;
     }
@@ -398,7 +401,7 @@ void ModernStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* op
     case PE_PanelButtonBevel:
     case PE_PanelButtonTool:
         if(isOn(option, State_On)) {
-            drawPanel(p, r, Theme::mix(c.window, c.accent, 0.25f), QColor());
+            drawPanel(p, r, c.pressed, QColor());
         } else if(enabled && (down || hover)) {
             drawPanel(p, r, down ? c.pressed : c.hover, QColor());
         }
@@ -422,24 +425,21 @@ void ModernStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* op
     case PE_IndicatorItemViewItemCheck: {
         const bool on = isOn(option, State_On);
         const bool partial = isOn(option, State_NoChange);
-        QRectF box(0, 0, 16, 16);
+        QRectF box(0, 0, 13, 13);
         box.moveCenter(QRectF(r).center());
-        const QColor accent = enabled ? c.accent : c.borderStrong;
-        if(on || partial) drawPanel(p, box, hover ? accent.lighter(110) : accent, QColor(), 4);
-        else drawPanel(p, box, enabled ? c.field : c.window, hover ? c.accent : c.borderStrong, 4);
-        // Not from the option: drawControl() changes this color for list rows.
-        const QColor mark = QApplication::palette().color(QPalette::Active, QPalette::HighlightedText);
+        drawPanel(p, box, enabled ? c.field : c.window, hover ? c.text : c.borderStrong, 0);
+        const QColor mark = enabled ? c.text : c.disabled;
         if(on) drawCheckMark(p, box, mark);
-        if(partial) drawPanel(p, QRectF(box.left() + 4, box.center().y() - 1, 8, 2), mark, QColor(), 1);
+        if(partial) drawPanel(p, box.adjusted(3, 3, -3, -3), mark, QColor(), 0);
         return;
     }
 
     case PE_IndicatorRadioButton: {
-        QRectF box(0, 0, 16, 16);
+        QRectF box(0, 0, 13, 13);
         box.moveCenter(QRectF(r).center());
         const bool on = isOn(option, State_On);
-        drawPanel(p, box, on ? c.accent : c.field, on ? QColor() : c.borderStrong, 8);
-        if(on) drawPanel(p, box.adjusted(5, 5, -5, -5), c.accentText, QColor(), 3);
+        drawPanel(p, box, enabled ? c.field : c.window, hover ? c.text : c.borderStrong, 6.5);
+        if(on) drawPanel(p, box.adjusted(3.5, 3.5, -3.5, -3.5), enabled ? c.text : c.disabled, QColor(), 3);
         return;
     }
 
@@ -491,13 +491,16 @@ void ModernStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* op
         const QStyleOptionViewItem* item = qstyleoption_cast<const QStyleOptionViewItem*>(option);
         if(item && item->backgroundBrush.style() != Qt::NoBrush) p->fillRect(r, item->backgroundBrush);
         if(isOn(option, State_Selected)) p->fillRect(r, c.selection);
-        else if(hover) p->fillRect(r, Theme::mix(c.field, c.text, 0.05f));
         return;
     }
 
     case PE_Frame:
-        if(qobject_cast<const QAbstractItemView*>(widget)) drawPanel(p, r, c.field, c.border, Radius + 1);
-        else if(roleOf(widget) == "card") drawPanel(p, r, c.card, c.border, CardRadius);
+        if(qobject_cast<const QAbstractItemView*>(widget)) drawPanel(p, r, c.field, c.border, 0);
+        else if(roleOf(widget) == "card") {
+            // No boxes around groups: a hairline above each one is enough.
+            p->setPen(c.border);
+            p->drawLine(r.topLeft(), r.topRight());
+        }
         else drawPanel(p, r, QColor(), c.border, 0);
         return;
 
@@ -594,12 +597,7 @@ void ModernStyle::drawControl(ControlElement element, const QStyleOption* option
         const QStyleOptionButton* button = qstyleoption_cast<const QStyleOptionButton*>(option);
         if(!button) break;
         if(widget && widget->property("swatch").isValid()) return;
-        QStyleOptionButton copy = *button;
-        if((button->features & QStyleOptionButton::DefaultButton) && isOn(option, State_Enabled)) {
-            copy.palette.setColor(QPalette::ButtonText, c.accentText);
-        }
-        QProxyStyle::drawControl(element, &copy, p, widget);
-        return;
+        break;
     }
 
     case CE_ShapedFrame: {
@@ -625,10 +623,10 @@ void ModernStyle::drawControl(ControlElement element, const QStyleOption* option
 
     case CE_TabBarTabShape: {
         const bool selected = isOn(option, State_Selected);
-        if(!selected && isOn(option, State_MouseOver) && isOn(option, State_Enabled)) {
-            drawPanel(p, r.adjusted(2, 4, -2, -5), c.hover, QColor());
+        if(selected) {
+            p->setPen(c.text);
+            p->drawLine(r.left() + 6, r.bottom(), r.right() - 6, r.bottom());
         }
-        if(selected) drawPanel(p, QRectF(r.left() + 8, r.bottom() - 1, r.width() - 16, 2), c.accent, QColor(), 1);
         return;
     }
     case CE_TabBarTabLabel: {
@@ -686,7 +684,7 @@ void ModernStyle::drawControl(ControlElement element, const QStyleOption* option
         const bool active = option->state & (State_MouseOver | State_Sunken);
         p->fillRect(r, c.window);
         // State_Horizontal: the handle of a horizontal splitter, so an upright line.
-        p->setPen(QPen(active ? c.accent : c.border, active ? 2 : 1));
+        p->setPen(QPen(active ? c.borderStrong : c.border, 1));
         if(isOn(option, State_Horizontal)) p->drawLine(r.center().x(), r.top(), r.center().x(), r.bottom());
         else p->drawLine(r.left(), r.center().y(), r.right(), r.center().y());
         return;
@@ -761,11 +759,10 @@ void ModernStyle::drawComplexControl(ComplexControl control, const QStyleOptionC
         const QRectF r = option->rect;
         const QPointF handle = QRectF(proxy()->subControlRect(control, option, SC_SliderHandle, widget)).center();
         const qreal y = r.center().y();
-        drawPanel(p, QRectF(r.left(), y - 2, r.width(), 4), c.borderStrong, QColor(), 2);
-        drawPanel(p, QRectF(r.left(), y - 2, handle.x() - r.left(), 4), enabled ? c.accent : c.disabled, QColor(), 2);
-        const qreal radius = option->state & (State_MouseOver | State_Sunken) ? 7.5 : 6.5;
-        drawPanel(p, QRectF(handle.x() - radius, y - radius, 2*radius, 2*radius),
-                  enabled ? c.accent : c.disabled, c.window, radius);
+        drawPanel(p, QRectF(r.left(), y - 0.5, r.width(), 1), c.borderStrong, QColor(), 0);
+        const bool active = option->state & (State_MouseOver | State_Sunken);
+        drawPanel(p, QRectF(handle.x() - 3, y - 7, 6, 14),
+                  enabled ? (active ? c.text : c.muted) : c.disabled, QColor(), 0);
         return;
     }
 
