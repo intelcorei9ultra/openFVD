@@ -25,7 +25,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $BuildDir) { $BuildDir = Join-Path $root "build-installer" }
+if (-not $BuildDir) { $BuildDir = Join-Path $root "build\installer" }
 $stage = Join-Path $BuildDir "stage"
 $dist = Join-Path $root "dist"
 

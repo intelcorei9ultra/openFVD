@@ -31,6 +31,26 @@ Installs the build dependencies (apt, dnf, pacman or zypper), builds FVD++ and i
 FreeBSD: sh packaging/freebsd/install.sh
 Same as Linux, using pkg.
 
+############
+# Building #
+############
+
+Needs Qt 6.7+ with Qt Shader Tools. Everything else is bundled in deps/.
+Builds go to build/<config>/ (ignored by git), never into the source tree.
+
+Windows (MinGW): powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-Config debug]
+Linux/FreeBSD/macOS: sh scripts/build.sh [debug]
+
+Source layout:
+  src/         application code (core/, renderer/, ui/, osx/ platform helpers, main.cpp)
+  deps/        bundled third-party libraries (glm, lib3ds, cgltf)
+  resources/   Qt resources: shaders, sky, textures, track styles, icons (*.qrc)
+  packaging/   installers for Windows, Linux, FreeBSD and the macOS Info.plist
+  scripts/     build helpers
+  docs/        original FVD++ readme
+  bin/         old prebuilt binaries
+  build/, dist/  build output and installers (generated)
+
 Settings, the log and autosaves are kept per user: %LOCALAPPDATA%\FVD on Windows,
 ~/.config/FVD and ~/.local/share/FVD on Linux and FreeBSD.
 

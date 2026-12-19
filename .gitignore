@@ -35,6 +35,13 @@
 *.pro.user
 *.user
 
-# Installer build output (packaging/windows/build-installer.ps1)
-build-installer/
-dist/
+# Build output (scripts/build.ps1, scripts/build.sh, packaging/windows/build-installer.ps1)
+/build/
+/build-*/
+/dist/
+Makefile*
+.qmake.stash
+
+# Runtime files written next to the executable
+bin/win64/fvd.log
+bin/win64/options.cfg

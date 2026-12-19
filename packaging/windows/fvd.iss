@@ -34,7 +34,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 LicenseFile=..\..\LICENSE
-SetupIconFile=..\..\fvd.ico
+SetupIconFile=..\..\resources\icons\fvd.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 WizardStyle=modern
@@ -56,7 +56,7 @@ Name: "associate"; Description: "Open .fvd project files with {#AppName}"; Group
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-Source: "..\..\track_styles\README.md"; DestDir: "{app}\track_styles"; DestName: "README.md"; Flags: ignoreversion
+Source: "..\..\resources\track_styles\README.md"; DestDir: "{app}\track_styles"; DestName: "README.md"; Flags: ignoreversion
 
 [Dirs]
 ; Extra .fvdtrack styles can be dropped here.
